@@ -17,6 +17,7 @@ import StoresTab from "./admin/StoresTab";
 import ReportsTab from "./admin/ReportsTab";
 import CompanyTab from "./admin/CompanyTab";
 import ReviewTab, { reviewKey } from "./admin/ReviewTab";
+import LoginLinkButtons from "./admin/LoginLinkButtons";
 import { type Company, cleanError, loginLink } from "./admin/shared";
 
 // The platform owner (you) first picks which company to work on, then digs in.
@@ -71,27 +72,30 @@ function CompanyPicker({ onPick }: { onPick: (c: Company) => void }) {
           <p className="text-muted-foreground">No companies yet. Add your first one to get started.</p>
         )}
         {companies.map((c) => (
-          <div key={c.id} className="border rounded-md p-4 flex items-center justify-between gap-4" data-testid={`company-${c.slug}`}>
-            <button className="flex items-center gap-3 text-left flex-1" onClick={() => onPick(c)} data-testid={`button-open-company-${c.slug}`}>
-              {c.logo ? (
-                <img src={c.logo} alt="" className="h-10 w-10 object-contain" />
-              ) : (
-                <Building2 className="h-10 w-10 p-2 text-muted-foreground" />
-              )}
-              <div>
+          <div key={c.id} className="border rounded-md p-4 space-y-3" data-testid={`company-${c.slug}`}>
+            <div className="flex items-center justify-between gap-4">
+              <button className="flex items-center gap-3 text-left flex-1" onClick={() => onPick(c)} data-testid={`button-open-company-${c.slug}`}>
+                {c.logo ? (
+                  <img src={c.logo} alt="" className="h-10 w-10 object-contain" />
+                ) : (
+                  <Building2 className="h-10 w-10 p-2 text-muted-foreground" />
+                )}
                 <div className="font-medium">{c.name}</div>
-                <div className="text-xs text-muted-foreground font-mono">{loginLink(c.slug)}</div>
-              </div>
-            </button>
-            <Button variant="outline" onClick={() => onPick(c)}>Open</Button>
-            <Button
-              variant="ghost"
-              size="icon"
-              onClick={() => { if (confirm(`Delete ${c.name}? It must have no stores or employees.`)) deleteMutation.mutate(c.id); }}
-              data-testid={`button-delete-company-${c.slug}`}
-            >
-              <Trash2 className="h-4 w-4" />
-            </Button>
+              </button>
+              <Button onClick={() => onPick(c)}>Manage</Button>
+              <Button
+                variant="ghost"
+                size="icon"
+                onClick={() => { if (confirm(`Delete ${c.name}? It must have no stores or employees.`)) deleteMutation.mutate(c.id); }}
+                data-testid={`button-delete-company-${c.slug}`}
+              >
+                <Trash2 className="h-4 w-4" />
+              </Button>
+            </div>
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="text-xs text-muted-foreground font-mono select-all break-all">{loginLink(c.slug)}</span>
+              <LoginLinkButtons slug={c.slug} />
+            </div>
           </div>
         ))}
       </CardContent>
@@ -168,6 +172,9 @@ function CompanyWorkspace({ company, backToList }: { company: Company; backToLis
         <div className="flex items-center gap-3">
           {company.logo && <img src={company.logo} alt="" className="h-10 max-w-[140px] object-contain" />}
           <h2 className="text-2xl font-bold" data-testid="text-company-name">{company.name}</h2>
+        </div>
+        <div className="ml-auto">
+          <LoginLinkButtons slug={company.slug} />
         </div>
       </div>
 
