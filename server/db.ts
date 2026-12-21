@@ -1,4 +1,4 @@
-import { Pool } from 'pg';
+import pg from 'pg';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import * as schema from "@shared/schema";
 
@@ -11,7 +11,7 @@ if (!process.env.DATABASE_URL) {
 // Azure Database for PostgreSQL requires TLS. rejectUnauthorized is left
 // false because the platform's cert chain isn't in Node's default trust
 // store; the connection string itself is the secret that matters here.
-export const pool = new Pool({
+export const pool = new pg.Pool({
   connectionString: process.env.DATABASE_URL,
   ssl: process.env.PGSSL === 'false' ? false : { rejectUnauthorized: false },
 });
