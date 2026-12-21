@@ -1,74 +1,47 @@
-# Deploying TillVerify to Azure
+# Deploying TillVerify
 
-This app is a single Node.js process (Express) that serves both the API and
-the built React app. Target: **Azure App Service** (Node 20 LTS) +
-**Azure Database for PostgreSQL - Flexible Server**.
+The app is a single Node.js process (Express) that serves the API and the
+built React app, backed by standard Postgres. It runs on any host that can do
+that. [render.yaml](render.yaml) sets up the web service and database on Render
+in one step.
 
-## 1. Create the database
+## Deploy on Render
 
-1. Azure Portal → **Create a resource** → **Azure Database for PostgreSQL flexible server**.
-2. Choose the **Burstable B1ms** tier to start (cheapest that's usable in production; resize later if needed).
-3. Set an admin username/password — save these, you'll need them for the connection string.
-4. Under **Networking**, allow "Allow public access from any Azure service within Azure" (simplest) — or, once the App Service exists, restrict to its outbound IPs for tighter security.
-5. After it's created, go to **Databases** and create a database named `tillverify`.
-6. Build your connection string:
-   ```
-   postgresql://<admin-user>:<password>@<server-name>.postgres.database.azure.com:5432/tillverify?sslmode=require
-   ```
+1. Create a Render account at render.com and connect your GitHub account.
+2. **New +** → **Blueprint** → pick the `ThePeteTav/TillVerify` repo. Render reads `render.yaml`.
+3. Fill in the prompted values:
+   - `ADMIN_NAME` - your name (first admin login)
+   - `ADMIN_PIN` - a 4-5 digit PIN for that login
+   - `GOOGLE_SERVICE_ACCOUNT_EMAIL` / `GOOGLE_PRIVATE_KEY` - optional, see below (leave blank to skip)
+4. Review the monthly price shown on the Blueprint screen, then **Apply**.
+5. When the deploy finishes, open the service URL, tap **Employee Login**, pick your name, and enter your PIN.
+6. Once you're in, you can delete `ADMIN_NAME` / `ADMIN_PIN` from the service's Environment tab. They only matter on a brand-new empty database.
 
-## 2. Create the App Service
+Every push to `main` redeploys automatically. Database tables are created or
+updated on each deploy by `npm run db:migrate`.
 
-1. Azure Portal → **Create a resource** → **Web App**.
-2. Runtime stack: **Node 20 LTS**. Operating System: **Linux**.
-3. Plan: **Basic B1** is enough to start.
-4. Once created, go to **Configuration → General settings** and set:
-   - Startup Command: `node dist/index.js`
-5. Go to **Configuration → Application settings** and add:
-   | Name | Value |
-   |---|---|
-   | `DATABASE_URL` | the connection string from step 1 |
-   | `SESSION_SECRET` | a long random string (e.g. generate with `openssl rand -hex 32`) |
-   | `GOOGLE_SERVICE_ACCOUNT_EMAIL` | from your Google Cloud service account |
-   | `GOOGLE_PRIVATE_KEY` | from the same service account's JSON key (keep the `\n` escapes as-is) |
-   | `NODE_ENV` | `production` |
-   | `WEBSITE_NODE_DEFAULT_VERSION` | `~20` |
+## Backups (important)
 
-   Azure sets `PORT` for you automatically — don't add it yourself.
-
-## 3. Deploy the code
-
-Easiest path: **Deployment Center** (in the App Service's left menu) → connect it
-directly to the `ThePeteTav/TillVerify` GitHub repo and branch `main`. Azure
-will build (`npm install && npm run build`) and deploy on every push — no
-separate CI file needed. Once connected, push to `main` deploys automatically.
-
-## 4. Run the database migration and create the first admin
-
-Both one-time steps need `DATABASE_URL` pointed at the Azure database. Easiest
-is from your own machine with the Azure DB's connection string in your local
-`.env`:
+The reconciliation history lives in the database. Use a database plan that
+includes automatic backups, and periodically export a copy somewhere you
+control:
 
 ```bash
-npm run db:push          # creates the tables
-npm run seed:admin -- "Your Name" 12345   # creates the first admin login (pick a real PIN)
+pg_dump "<external database URL from Render>" > tillverify-backup.sql
 ```
 
-If your local machine can't reach the database (networking restricted to
-Azure-only), run these instead from the App Service's built-in SSH console
-(**App Service → Development Tools → SSH**), since it runs inside Azure's
-network.
+## Moving to another host later (Azure, etc.)
 
-## 5. Google Sheets integration (optional, only if you want cloud submission)
+Nothing here is Render-specific. On a new host: point it at this repo, set
+`DATABASE_URL`, `SESSION_SECRET` (and `PGSSL=false` only if the database is on
+a private network), run `npm run db:migrate`, then restore a `pg_dump` backup.
+Azure steps if you ever need them: App Service (Node 20, Linux, startup
+command `node dist/index.js`) plus Azure Database for PostgreSQL Flexible
+Server (Burstable B1ms, high availability off).
 
-This was already built into the app; it just needs credentials:
+## Google Sheets submission (optional)
 
 1. In Google Cloud Console, create a service account, enable the **Google Sheets API**, and generate a JSON key.
-2. Share your target Google Sheet with the service account's email (found in the JSON key) as an Editor.
-3. Put the service account's `client_email` and `private_key` into the App Service settings above.
-4. In the app's Settings (Admin Panel → Drawer Settings), paste the Google Sheet's ID (the long string in its URL between `/d/` and `/edit`).
-
-## 6. Custom domain / M365 tie-in (optional)
-
-- Add a custom domain (e.g. `till.journeyautorepair.com`) under **Custom domains** in the App Service, and point a CNAME at it from your DNS.
-- App Service gives you a free managed TLS certificate for custom domains.
-- Since login is PIN-based (not Microsoft Entra ID), there's no additional M365 identity setup required — the app just needs to be reachable on your network/domain.
+2. Share your target Google Sheet with the service account's email as an Editor.
+3. Put the key's `client_email` and `private_key` into `GOOGLE_SERVICE_ACCOUNT_EMAIL` and `GOOGLE_PRIVATE_KEY`.
+4. In the app: Admin → Drawer Settings → paste the Sheet ID (the part of its URL between `/d/` and `/edit`).
