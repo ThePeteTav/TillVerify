@@ -1,18 +1,18 @@
 import { jsPDF } from 'jspdf';
 import * as XLSX from 'xlsx';
-import type { Reconciliation, Settings } from '@shared/schema';
+import type { Reconciliation, ReconciliationWithVendorChecks } from '@shared/schema';
 
-export function generateReconciliationPDF(reconciliation: Reconciliation, settings?: Settings): Buffer {
+export function generateReconciliationPDF(reconciliation: Reconciliation, companyLogo?: string | null): Buffer {
   const doc = new jsPDF();
   const pageWidth = doc.internal.pageSize.getWidth();
   const leftCol = 15;
   const rightCol = 110;
   let yPos = 20;
   
-  if (settings?.companyLogo) {
+  if (companyLogo) {
     try {
-      const imageFormat = settings.companyLogo.includes('data:image/jpeg') || settings.companyLogo.includes('data:image/jpg') ? 'JPEG' : 'PNG';
-      doc.addImage(settings.companyLogo, imageFormat, leftCol, yPos, 40, 20);
+      const imageFormat = companyLogo.includes('data:image/jpeg') || companyLogo.includes('data:image/jpg') ? 'JPEG' : 'PNG';
+      doc.addImage(companyLogo, imageFormat, leftCol, yPos, 40, 20);
       yPos += 25;
     } catch (error) {
       console.error('Error adding logo to PDF:', error);
@@ -151,7 +151,14 @@ export function generateReconciliationPDF(reconciliation: Reconciliation, settin
   return Buffer.from(doc.output('arraybuffer'));
 }
 
-function toExcelRow(r: Reconciliation) {
+const VERIFICATION_LABEL: Record<string, string> = {
+  pending: 'Waiting for manager',
+  verified: 'Verified',
+  confirmed_off: 'Confirmed off',
+  not_required: 'n/a (before verification)',
+};
+
+function toExcelRow(r: ReconciliationWithVendorChecks) {
   {
     const actualCash = parseFloat(r.cashCount) - parseFloat(r.startingCash);
     const actualChecks = 
@@ -213,6 +220,23 @@ function toExcelRow(r: Reconciliation) {
       'Total Deposit': totalDeposit,
       'Overall Difference': parseFloat(r.difference),
       '     ': '',
+      'VENDOR CHECKS (not in POS)': '',
+      'Vendor Checks Total': r.vendorCheckTotal,
+      'Vendor Checks': r.vendorChecks
+        .map((v) => `#${v.checkNumber} ${v.name} (${v.checkDate}) $${parseFloat(v.amount).toFixed(2)}`)
+        .join('; '),
+      'Total Bank Deposit': Math.round((totalDeposit + r.vendorCheckTotal) * 100) / 100,
+      '      ': '',
+      'REVIEW': '',
+      'Flagged For Review': r.needsReview ? 'Yes' : '',
+      'Check Amount Override': r.checkMismatchOverride ? 'Yes' : '',
+      'Manager Verification': VERIFICATION_LABEL[r.verificationStatus] ?? r.verificationStatus,
+      'Verified By': r.verifiedByName || '',
+      'Verified At': r.verifiedAt ? r.verifiedAt.toISOString() : '',
+      'Morning Count 1': r.verifyCount1 ? parseFloat(r.verifyCount1) : '',
+      'Morning Count 2': r.verifyCount2 ? parseFloat(r.verifyCount2) : '',
+      'Verification Note': r.verificationNote || '',
+      '       ': '',
       'Notes': r.notes || '',
     };
   }
@@ -232,7 +256,7 @@ function safeSheetName(name: string, used: Set<string>): string {
 
 /** One workbook, one sheet (tab) per store. Stores with no records still get a tab. */
 export function generateStoreWorkbook(
-  stores: { name: string; reconciliations: Reconciliation[] }[],
+  stores: { name: string; reconciliations: ReconciliationWithVendorChecks[] }[],
 ): Buffer {
   const workbook = XLSX.utils.book_new();
   const used = new Set<string>();

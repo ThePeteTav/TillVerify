@@ -1,108 +1,106 @@
-import { and, desc, eq, gte, inArray, lte, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNull, lte, sql } from "drizzle-orm";
 import bcrypt from "bcryptjs";
 import { db } from "./db";
-import { employees, settings, reconciliations, stores, storeGroups } from "@shared/schema";
 import {
+  employees, employeeStores, reconciliations, stores, companies, vendorChecks,
   type Employee,
   type PublicEmployee,
-  type InsertEmployee,
   type UpdateEmployee,
   type Reconciliation,
   type InsertReconciliation,
-  type Settings,
-  type InsertSettings,
+  type ReconciliationWithVendorChecks,
   type Store,
-  type StoreGroup,
+  type Company,
   type StoreInput,
+  type VendorCheckInput,
 } from "@shared/schema";
 
-const SETTINGS_ID = 1;
+export type StoreRef = { id: number; name: string };
+export type EmployeeView = PublicEmployee & { companyName: string | null; stores: StoreRef[] };
+export type StoreWithCompany = Store & { companyName: string | null };
 
-export type EmployeeWithStore = PublicEmployee & { storeName: string | null };
-export type StoreWithGroup = Store & { groupName: string | null };
+export interface NewEmployee {
+  companyId: number | null;
+  loginId: string;
+  name: string;
+  role: string;
+  storeIds?: number[];
+  active?: boolean;
+  pin: string;
+}
 
 export interface ReconciliationFilter {
+  companyId?: number;
   storeIds?: number[];
   from?: Date;
   to?: Date;
   limit?: number;
+  pendingReview?: boolean; // submitted but not yet verified by a manager
 }
 
 function toPublic(employee: Employee): PublicEmployee {
-  const { pinHash, ...rest } = employee;
+  const { pinHash, totpSecret, totpLastStep, recoveryCodes, ...rest } = employee;
   return rest;
 }
 
+const cents = (value: string | number | null | undefined) => Math.round(parseFloat(String(value ?? 0)) * 100) / 100;
+
 export class DatabaseStorage {
-  // ---- Employees ----
+  // ---- Companies ----
 
-  async getEmployee(id: string): Promise<Employee | undefined> {
-    const [employee] = await db.select().from(employees).where(eq(employees.id, id));
-    return employee;
+  async getCompanies(ids?: number[]): Promise<Company[]> {
+    if (ids && ids.length === 0) return [];
+    return db.select().from(companies).where(ids ? inArray(companies.id, ids) : undefined).orderBy(companies.name);
   }
 
-  async getAllEmployees(storeIds?: number[]): Promise<EmployeeWithStore[]> {
-    if (storeIds && storeIds.length === 0) return [];
+  async getCompany(id: number): Promise<Company | undefined> {
+    const [row] = await db.select().from(companies).where(eq(companies.id, id));
+    return row;
+  }
+
+  async getCompanyBySlug(slug: string): Promise<Company | undefined> {
+    const [row] = await db.select().from(companies).where(eq(companies.slug, slug));
+    return row;
+  }
+
+  async createCompany(input: { name: string; slug: string }): Promise<Company> {
+    const [created] = await db.insert(companies).values(input).returning();
+    return created;
+  }
+
+  async updateCompany(
+    id: number,
+    patch: Partial<{ name: string; slug: string; logo: string | null; primaryColor: string }>,
+  ): Promise<Company | undefined> {
+    if (Object.keys(patch).length === 0) return this.getCompany(id);
+    const [updated] = await db.update(companies).set(patch).where(eq(companies.id, id)).returning();
+    return updated;
+  }
+
+  async companyHasData(id: number): Promise<boolean> {
+    const [s] = await db.select({ n: sql<number>`count(*)::int` }).from(stores).where(eq(stores.companyId, id));
+    const [e] = await db.select({ n: sql<number>`count(*)::int` }).from(employees).where(eq(employees.companyId, id));
+    return s.n > 0 || e.n > 0;
+  }
+
+  async deleteCompany(id: number): Promise<void> {
+    await db.delete(companies).where(eq(companies.id, id));
+  }
+
+  // ---- Stores ----
+
+  async getStores(filter: { companyId?: number; storeIds?: number[] } = {}): Promise<StoreWithCompany[]> {
+    if (filter.storeIds && filter.storeIds.length === 0) return [];
+    const conditions = [];
+    if (filter.companyId !== undefined) conditions.push(eq(stores.companyId, filter.companyId));
+    if (filter.storeIds) conditions.push(inArray(stores.id, filter.storeIds));
     const rows = await db
-      .select({ employee: employees, storeName: stores.name })
-      .from(employees)
-      .leftJoin(stores, eq(employees.storeId, stores.id))
-      .where(storeIds ? inArray(employees.storeId, storeIds) : undefined)
-      .orderBy(employees.loginId);
-    return rows.map((r) => ({ ...toPublic(r.employee), storeName: r.storeName }));
-  }
-
-  async createEmployee(input: InsertEmployee): Promise<PublicEmployee> {
-    const pinHash = await bcrypt.hash(input.pin, 10);
-    const [created] = await db
-      .insert(employees)
-      .values({
-        loginId: input.loginId,
-        name: input.name,
-        role: input.role,
-        storeId: input.storeId ?? null,
-        active: input.active ?? true,
-        pinHash,
-      })
-      .returning();
-    return toPublic(created);
-  }
-
-  async updateEmployee(id: string, updates: UpdateEmployee): Promise<PublicEmployee | undefined> {
-    const patch: Partial<typeof employees.$inferInsert> = { updatedAt: new Date() };
-    if (updates.loginId !== undefined) patch.loginId = updates.loginId;
-    if (updates.name !== undefined) patch.name = updates.name;
-    if (updates.role !== undefined) patch.role = updates.role;
-    if (updates.storeId !== undefined) patch.storeId = updates.storeId;
-    if (updates.active !== undefined) patch.active = updates.active;
-    if (updates.pin !== undefined) patch.pinHash = await bcrypt.hash(updates.pin, 10);
-
-    const [updated] = await db.update(employees).set(patch).where(eq(employees.id, id)).returning();
-    return updated ? toPublic(updated) : undefined;
-  }
-
-  async deleteEmployee(id: string): Promise<void> {
-    await db.delete(employees).where(eq(employees.id, id));
-  }
-
-  async verifyLogin(loginId: string, pin: string): Promise<Employee | undefined> {
-    const [employee] = await db.select().from(employees).where(eq(employees.loginId, loginId));
-    if (!employee || !employee.active) return undefined;
-    const matches = await bcrypt.compare(pin, employee.pinHash);
-    return matches ? employee : undefined;
-  }
-
-  // ---- Stores & groups ----
-
-  async getStores(storeIds?: number[]): Promise<StoreWithGroup[]> {
-    if (storeIds && storeIds.length === 0) return [];
-    const rows = await db
-      .select({ store: stores, groupName: storeGroups.name })
+      .select({ store: stores, companyName: companies.name })
       .from(stores)
-      .leftJoin(storeGroups, eq(stores.groupId, storeGroups.id))
-      .where(storeIds ? inArray(stores.id, storeIds) : undefined)
+      .leftJoin(companies, eq(stores.companyId, companies.id))
+      .where(conditions.length ? and(...conditions) : undefined)
       .orderBy(stores.name);
-    return rows.map((r) => ({ ...r.store, groupName: r.groupName }));
+    return rows.map((r) => ({ ...r.store, companyName: r.companyName }));
   }
 
   async getStore(id: number): Promise<Store | undefined> {
@@ -110,23 +108,20 @@ export class DatabaseStorage {
     return store;
   }
 
-  async getStoreIdsInGroup(groupId: number): Promise<number[]> {
-    const rows = await db.select({ id: stores.id }).from(stores).where(eq(stores.groupId, groupId));
-    return rows.map((r) => r.id);
-  }
-
-  async createStore(input: StoreInput): Promise<Store> {
+  async createStore(companyId: number, input: StoreInput): Promise<Store> {
+    const { companyId: _ignored, ...rest } = input;
     const [created] = await db
       .insert(stores)
-      .values({ ...input, googleSheetId: input.googleSheetId || null, groupId: input.groupId ?? null })
+      .values({ ...rest, companyId, googleSheetId: input.googleSheetId || null })
       .returning();
     return created;
   }
 
   async updateStore(id: number, input: StoreInput): Promise<Store | undefined> {
+    const { companyId: _ignored, ...rest } = input;
     const [updated] = await db
       .update(stores)
-      .set({ ...input, googleSheetId: input.googleSheetId || null, groupId: input.groupId ?? null })
+      .set({ ...rest, googleSheetId: input.googleSheetId || null })
       .where(eq(stores.id, id))
       .returning();
     return updated;
@@ -135,8 +130,8 @@ export class DatabaseStorage {
   async countEmployeesInStore(storeId: number): Promise<number> {
     const [row] = await db
       .select({ count: sql<number>`count(*)::int` })
-      .from(employees)
-      .where(eq(employees.storeId, storeId));
+      .from(employeeStores)
+      .where(eq(employeeStores.storeId, storeId));
     return row.count;
   }
 
@@ -144,75 +139,262 @@ export class DatabaseStorage {
     await db.delete(stores).where(eq(stores.id, id));
   }
 
-  async getGroups(): Promise<StoreGroup[]> {
-    return db.select().from(storeGroups).orderBy(storeGroups.name);
+  // ---- Employees ----
+
+  async getEmployee(id: string): Promise<Employee | undefined> {
+    const [employee] = await db.select().from(employees).where(eq(employees.id, id));
+    return employee;
   }
 
-  async createGroup(name: string): Promise<StoreGroup> {
-    const [created] = await db.insert(storeGroups).values({ name }).returning();
-    return created;
+  async getEmployeeStoreIds(employeeId: string): Promise<number[]> {
+    const rows = await db.select({ id: employeeStores.storeId }).from(employeeStores).where(eq(employeeStores.employeeId, employeeId));
+    return rows.map((r) => r.id);
   }
 
-  async updateGroup(id: number, name: string): Promise<StoreGroup | undefined> {
-    const [updated] = await db.update(storeGroups).set({ name }).where(eq(storeGroups.id, id)).returning();
-    return updated;
+  /** Stores this person can reconcile for / see: all company stores for a company admin, assigned ones otherwise. */
+  async getStoresForEmployee(employee: Employee): Promise<Store[]> {
+    if (employee.role === "admin" || !employee.companyId) return [];
+    if (employee.role === "company_admin") return this.getStores({ companyId: employee.companyId });
+    const ids = await this.getEmployeeStoreIds(employee.id);
+    return this.getStores({ storeIds: ids, companyId: employee.companyId });
   }
 
-  async deleteGroup(id: number): Promise<void> {
-    await db.update(stores).set({ groupId: null }).where(eq(stores.groupId, id));
-    await db.delete(storeGroups).where(eq(storeGroups.id, id));
+  private async attachStores(rows: { employee: Employee; companyName: string | null }[]): Promise<EmployeeView[]> {
+    if (rows.length === 0) return [];
+    const links = await db
+      .select({ employeeId: employeeStores.employeeId, id: stores.id, name: stores.name })
+      .from(employeeStores)
+      .innerJoin(stores, eq(employeeStores.storeId, stores.id))
+      .where(inArray(employeeStores.employeeId, rows.map((r) => r.employee.id)))
+      .orderBy(stores.name);
+    return rows.map((r) => ({
+      ...toPublic(r.employee),
+      companyName: r.companyName,
+      stores: links.filter((l) => l.employeeId === r.employee.id).map((l) => ({ id: l.id, name: l.name })),
+    }));
   }
 
-  // ---- Company-wide settings (logo) ----
-
-  async getSettings(): Promise<Settings> {
-    const [existing] = await db.select().from(settings).where(eq(settings.id, SETTINGS_ID));
-    if (existing) return existing;
-    await db.insert(settings).values({ id: SETTINGS_ID }).onConflictDoNothing();
-    const [created] = await db.select().from(settings).where(eq(settings.id, SETTINGS_ID));
-    return created;
+  /** companyId limits to one company; storeIds limits to people assigned to at least one of those stores. */
+  async getAllEmployees(filter: { companyId?: number; storeIds?: number[] } = {}): Promise<EmployeeView[]> {
+    if (filter.storeIds && filter.storeIds.length === 0) return [];
+    const conditions = [];
+    if (filter.companyId !== undefined) conditions.push(eq(employees.companyId, filter.companyId));
+    if (filter.storeIds) {
+      const linked = await db
+        .selectDistinct({ id: employeeStores.employeeId })
+        .from(employeeStores)
+        .where(inArray(employeeStores.storeId, filter.storeIds));
+      if (linked.length === 0) return [];
+      conditions.push(inArray(employees.id, linked.map((l) => l.id)));
+    }
+    const rows = await db
+      .select({ employee: employees, companyName: companies.name })
+      .from(employees)
+      .leftJoin(companies, eq(employees.companyId, companies.id))
+      .where(conditions.length ? and(...conditions) : undefined)
+      .orderBy(employees.loginId);
+    return this.attachStores(rows);
   }
 
-  async updateSettings(input: InsertSettings): Promise<Settings> {
-    await this.getSettings();
-    const [updated] = await db
-      .update(settings)
-      .set({ companyLogo: input.companyLogo || null, updatedAt: new Date() })
-      .where(eq(settings.id, SETTINGS_ID))
-      .returning();
-    return updated;
+  async getEmployeeView(id: string): Promise<EmployeeView | undefined> {
+    const rows = await db
+      .select({ employee: employees, companyName: companies.name })
+      .from(employees)
+      .leftJoin(companies, eq(employees.companyId, companies.id))
+      .where(eq(employees.id, id));
+    return (await this.attachStores(rows))[0];
+  }
+
+  async createEmployee(input: NewEmployee): Promise<EmployeeView> {
+    const pinHash = await bcrypt.hash(input.pin, 12);
+    const id = await db.transaction(async (tx) => {
+      const [created] = await tx
+        .insert(employees)
+        .values({
+          companyId: input.companyId,
+          loginId: input.loginId,
+          name: input.name,
+          role: input.role,
+          active: input.active ?? true,
+          pinHash,
+        })
+        .returning();
+      if (input.storeIds?.length) {
+        await tx.insert(employeeStores).values(input.storeIds.map((storeId) => ({ employeeId: created.id, storeId })));
+      }
+      return created.id;
+    });
+    return (await this.getEmployeeView(id))!;
+  }
+
+  async updateEmployee(id: string, updates: UpdateEmployee): Promise<EmployeeView | undefined> {
+    const patch: Partial<typeof employees.$inferInsert> = { updatedAt: new Date() };
+    if (updates.loginId !== undefined) patch.loginId = updates.loginId;
+    if (updates.name !== undefined) patch.name = updates.name;
+    if (updates.role !== undefined) patch.role = updates.role;
+    if (updates.active !== undefined) patch.active = updates.active;
+    if (updates.pin !== undefined) patch.pinHash = await bcrypt.hash(updates.pin, 12);
+    if (updates.resetTwoFactor) Object.assign(patch, { totpEnabled: false, totpSecret: null, totpLastStep: null, recoveryCodes: [] });
+
+    const found = await db.transaction(async (tx) => {
+      const [updated] = await tx.update(employees).set(patch).where(eq(employees.id, id)).returning();
+      if (!updated) return false;
+      if (updates.storeIds !== undefined) {
+        await tx.delete(employeeStores).where(eq(employeeStores.employeeId, id));
+        if (updates.storeIds.length) {
+          await tx.insert(employeeStores).values(updates.storeIds.map((storeId) => ({ employeeId: id, storeId })));
+        }
+      }
+      return true;
+    });
+    return found ? this.getEmployeeView(id) : undefined;
+  }
+
+  async deleteEmployee(id: string): Promise<void> {
+    await db.transaction(async (tx) => {
+      await tx.delete(employeeStores).where(eq(employeeStores.employeeId, id));
+      await tx.delete(employees).where(eq(employees.id, id));
+    });
+  }
+
+  /** companyId null = the platform owner's own login on the main page. */
+  async verifyLogin(companyId: number | null, loginId: string, pin: string): Promise<Employee | undefined> {
+    const [employee] = await db
+      .select()
+      .from(employees)
+      .where(and(eq(employees.loginId, loginId), companyId === null ? isNull(employees.companyId) : eq(employees.companyId, companyId)));
+    if (!employee || !employee.active) return undefined;
+    const matches = await bcrypt.compare(pin, employee.pinHash);
+    return matches ? employee : undefined;
+  }
+
+  // ---- Two-step login ----
+
+  async enableTwoFactor(id: string, encryptedSecret: string, hashedRecoveryCodes: string[], step: number): Promise<void> {
+    await db
+      .update(employees)
+      .set({ totpEnabled: true, totpSecret: encryptedSecret, totpLastStep: step, recoveryCodes: hashedRecoveryCodes, updatedAt: new Date() })
+      .where(eq(employees.id, id));
+  }
+
+  async disableTwoFactor(id: string): Promise<void> {
+    await db
+      .update(employees)
+      .set({ totpEnabled: false, totpSecret: null, totpLastStep: null, recoveryCodes: [], updatedAt: new Date() })
+      .where(eq(employees.id, id));
+  }
+
+  /** Marks a 30-second step as used, but only if it is newer than the last one. Returns false on a replay. */
+  async useTotpStep(id: string, step: number): Promise<boolean> {
+    const updated = await db
+      .update(employees)
+      .set({ totpLastStep: step })
+      .where(and(eq(employees.id, id), sql`(${employees.totpLastStep} IS NULL OR ${employees.totpLastStep} < ${step})`))
+      .returning({ id: employees.id });
+    return updated.length > 0;
+  }
+
+  async setRecoveryCodes(id: string, hashed: string[]): Promise<void> {
+    await db.update(employees).set({ recoveryCodes: hashed }).where(eq(employees.id, id));
+  }
+
+  /** Turns off two-step login for the platform owner(s); used by the RESET_OWNER_2FA recovery switch. */
+  async disableTwoFactorForOwners(): Promise<number> {
+    const rows = await db
+      .update(employees)
+      .set({ totpEnabled: false, totpSecret: null, totpLastStep: null, recoveryCodes: [] })
+      .where(and(isNull(employees.companyId), eq(employees.role, "admin"), eq(employees.totpEnabled, true)))
+      .returning({ id: employees.id });
+    return rows.length;
   }
 
   // ---- Reconciliations ----
 
-  async createReconciliation(input: InsertReconciliation): Promise<Reconciliation> {
-    const [created] = await db.insert(reconciliations).values(input).returning();
-    return created;
+  private async attachVendorChecks(rows: Reconciliation[]): Promise<ReconciliationWithVendorChecks[]> {
+    if (rows.length === 0) return [];
+    const checks = await db
+      .select()
+      .from(vendorChecks)
+      .where(inArray(vendorChecks.reconciliationId, rows.map((r) => r.id)))
+      .orderBy(vendorChecks.id);
+    return rows.map((r) => {
+      const mine = checks.filter((c) => c.reconciliationId === r.id);
+      return { ...r, vendorChecks: mine, vendorCheckTotal: cents(mine.reduce((sum, c) => sum + parseFloat(c.amount), 0)) };
+    });
   }
 
-  async getReconciliation(id: number): Promise<Reconciliation | undefined> {
+  async createReconciliation(input: InsertReconciliation, vendor: VendorCheckInput[] = []): Promise<ReconciliationWithVendorChecks> {
+    const id = await db.transaction(async (tx) => {
+      const [created] = await tx.insert(reconciliations).values(input).returning();
+      if (vendor.length) {
+        await tx.insert(vendorChecks).values(
+          vendor.map((v) => ({
+            reconciliationId: created.id,
+            checkDate: v.checkDate,
+            checkNumber: v.checkNumber,
+            name: v.name,
+            amount: v.amount.toFixed(2),
+          })),
+        );
+      }
+      return created.id;
+    });
+    return (await this.getReconciliation(id))!;
+  }
+
+  async getReconciliation(id: number): Promise<ReconciliationWithVendorChecks | undefined> {
     const [row] = await db.select().from(reconciliations).where(eq(reconciliations.id, id));
-    return row;
+    return row ? (await this.attachVendorChecks([row]))[0] : undefined;
   }
 
-  async getReconciliations(filter: ReconciliationFilter = {}): Promise<Reconciliation[]> {
+  async getReconciliations(filter: ReconciliationFilter = {}): Promise<ReconciliationWithVendorChecks[]> {
     if (filter.storeIds && filter.storeIds.length === 0) return [];
     const conditions = [];
+    if (filter.companyId !== undefined) conditions.push(eq(reconciliations.companyId, filter.companyId));
     if (filter.storeIds) conditions.push(inArray(reconciliations.storeId, filter.storeIds));
     if (filter.from) conditions.push(gte(reconciliations.createdAt, filter.from));
     if (filter.to) conditions.push(lte(reconciliations.createdAt, filter.to));
-    return db
+    if (filter.pendingReview) {
+      conditions.push(eq(reconciliations.isSubmitted, true), eq(reconciliations.verificationStatus, 'pending'));
+    }
+    const rows = await db
       .select()
       .from(reconciliations)
       .where(conditions.length ? and(...conditions) : undefined)
       .orderBy(desc(reconciliations.createdAt))
       .limit(filter.limit ?? 1000);
+    return this.attachVendorChecks(rows);
   }
 
   async markReconciliationAsSubmitted(id: number): Promise<void> {
     await db
       .update(reconciliations)
       .set({ isSubmitted: true, submittedAt: new Date() })
+      .where(eq(reconciliations.id, id));
+  }
+
+  async saveVerification(
+    id: number,
+    data: {
+      status: 'verified' | 'confirmed_off';
+      verifiedBy: string;
+      verifiedByName: string;
+      count1: number;
+      count2?: number;
+      note?: string;
+    },
+  ): Promise<void> {
+    await db
+      .update(reconciliations)
+      .set({
+        verificationStatus: data.status,
+        verifiedAt: new Date(),
+        verifiedBy: data.verifiedBy,
+        verifiedByName: data.verifiedByName,
+        verifyCount1: data.count1.toFixed(2),
+        verifyCount2: data.count2 === undefined ? null : data.count2.toFixed(2),
+        verificationNote: data.note || null,
+      })
       .where(eq(reconciliations.id, id));
   }
 }

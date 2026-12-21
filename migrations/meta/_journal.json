@@ -15,6 +15,20 @@
       "when": 1797885827723,
       "tag": "0001_friendly_cyclops",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797888414487,
+      "tag": "0002_sloppy_kingpin",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1797891017394,
+      "tag": "0003_two_step_login",
+      "breakpoints": true
     }
   ]
 }

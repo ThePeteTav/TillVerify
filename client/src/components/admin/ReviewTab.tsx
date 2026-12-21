@@ -1,0 +1,208 @@
+import { useState } from "react";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { apiRequest, queryClient } from "@/lib/queryClient";
+import { useToast } from "@/hooks/use-toast";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Badge } from "@/components/ui/badge";
+import { Textarea } from "@/components/ui/textarea";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { CheckCircle2, ClipboardCheck, Truck } from "lucide-react";
+import NumericField from "@/components/NumericField";
+import { type ReconciliationRow, cleanError, money, withCompany } from "./shared";
+
+type Stage = "first" | "recount" | "note" | "done";
+
+interface VerifyResult {
+  result: "verified" | "recount_needed" | "confirmed_off";
+  expected?: number;
+  difference?: number;
+  firstCountWasOff?: boolean;
+}
+
+export function reviewKey(companyId: number | null) {
+  return withCompany("/api/reconciliations?review=1&limit=100", companyId);
+}
+
+export default function ReviewTab({ companyId }: { companyId: number | null }) {
+  const { toast } = useToast();
+  const key = reviewKey(companyId);
+  const { data: rows = [], isLoading } = useQuery<ReconciliationRow[]>({ queryKey: [key] });
+
+  const [target, setTarget] = useState<ReconciliationRow | null>(null);
+  const [stage, setStage] = useState<Stage>("first");
+  const [count1, setCount1] = useState(0);
+  const [count2, setCount2] = useState(0);
+  const [note, setNote] = useState("");
+  const [result, setResult] = useState<VerifyResult | null>(null);
+
+  const open = (r: ReconciliationRow) => {
+    setTarget(r);
+    setStage("first");
+    setCount1(0);
+    setCount2(0);
+    setNote("");
+    setResult(null);
+  };
+
+  const close = () => {
+    setTarget(null);
+    queryClient.invalidateQueries({ queryKey: [key] });
+    queryClient.invalidateQueries({ queryKey: ["/api/reconciliations?review=1&limit=100"] });
+  };
+
+  const verifyMutation = useMutation({
+    mutationFn: async () => {
+      if (!target) throw new Error("Nothing selected");
+      const body: Record<string, unknown> = { count1 };
+      if (stage !== "first") body.count2 = count2;
+      if (stage === "note") body.note = note;
+      return (await (await apiRequest("POST", `/api/reconciliations/${target.id}/verify`, body)).json()) as VerifyResult;
+    },
+    onSuccess: (r) => {
+      if (r.result === "recount_needed") {
+        setStage("recount");
+        return;
+      }
+      setResult(r);
+      setStage("done");
+    },
+    onError: (error: Error) => {
+      const msg = cleanError(error);
+      // The server asks for an explanation when the second count is still off.
+      if (stage === "recount" && error.message.includes("NOTE_REQUIRED")) {
+        setStage("note");
+        return;
+      }
+      toast({ title: "Couldn't verify", description: msg, variant: "destructive" });
+    },
+  });
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2">
+          <ClipboardCheck className="h-5 w-5" />
+          Morning Review
+        </CardTitle>
+        <p className="text-sm text-muted-foreground">
+          Count what is in the deposit bag, then enter the total. You'll find out if it matches what was submitted.
+        </p>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        {isLoading && <p className="text-muted-foreground">Loading...</p>}
+        {!isLoading && rows.length === 0 && (
+          <div className="flex items-center gap-2 text-muted-foreground py-6 justify-center">
+            <CheckCircle2 className="h-5 w-5 text-green-600" />
+            Nothing waiting. All deposits are verified.
+          </div>
+        )}
+        {rows.map((r) => {
+          const diff = Number(r.difference) || 0;
+          return (
+            <div key={r.id} className="border rounded-md p-4 flex flex-wrap items-center justify-between gap-3" data-testid={`review-${r.id}`}>
+              <div className="space-y-1">
+                <div className="font-medium">
+                  {r.storeName ?? "Store"} &middot; {new Date(r.submittedAt ?? r.createdAt).toLocaleString()}
+                </div>
+                <div className="text-sm text-muted-foreground">Submitted by {r.userName}</div>
+                <div className="flex flex-wrap gap-2 pt-1">
+                  {r.needsReview && diff !== 0 && <Badge variant="destructive">Store count off vs POS: {money(diff)}</Badge>}
+                  {r.checkMismatchOverride && <Badge variant="destructive">Check amount overridden</Badge>}
+                  {r.vendorChecks.length > 0 && (
+                    <Badge variant="secondary" className="gap-1">
+                      <Truck className="h-3 w-3" />
+                      {r.vendorChecks.length} vendor check{r.vendorChecks.length === 1 ? "" : "s"} · {money(r.vendorCheckTotal)}
+                    </Badge>
+                  )}
+                </div>
+                {r.vendorChecks.length > 0 && (
+                  <ul className="text-xs text-muted-foreground pt-1">
+                    {r.vendorChecks.map((v) => (
+                      <li key={v.id}>#{v.checkNumber} · {v.name} · {money(v.amount)}</li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+              <Button onClick={() => open(r)} data-testid={`button-verify-${r.id}`}>Verify deposit</Button>
+            </div>
+          );
+        })}
+      </CardContent>
+
+      <Dialog open={!!target} onOpenChange={(o) => { if (!o) close(); }}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Verify deposit &mdash; {target?.storeName}</DialogTitle>
+            <DialogDescription>
+              {stage === "first" && "Count everything in the deposit bag (cash, checks, and vendor checks) and enter the total."}
+              {stage === "recount" && "That doesn't match what was submitted. Please count the bag again and enter the new total."}
+              {stage === "note" && "It still doesn't match. Add a short note about what you found."}
+            </DialogDescription>
+          </DialogHeader>
+
+          <form
+            className="space-y-4"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (stage !== "done" && !verifyMutation.isPending && !(stage === "note" && !note.trim())) verifyMutation.mutate();
+            }}
+          >
+          {stage === "first" && (
+            <div className="space-y-2">
+              <Label htmlFor="bag1">Total in the bag ($)</Label>
+              <NumericField id="bag1" autoFocus value={count1} onValueChange={setCount1} data-testid="input-bag-count" />
+            </div>
+          )}
+          {stage === "recount" && (
+            <div className="space-y-2">
+              <Label htmlFor="bag2">Total after counting again ($)</Label>
+              <NumericField id="bag2" autoFocus value={count2} onValueChange={setCount2} data-testid="input-bag-recount" />
+            </div>
+          )}
+          {stage === "note" && (
+            <div className="space-y-2">
+              <Label htmlFor="bag-note">Note</Label>
+              <Textarea id="bag-note" value={note} onChange={(e) => setNote(e.target.value)} data-testid="input-verify-note" />
+            </div>
+          )}
+          {stage === "done" && result && (
+            <div className="space-y-2" data-testid="verify-result">
+              {result.result === "verified" ? (
+                <div className="flex items-center gap-2 text-green-700 font-medium">
+                  <CheckCircle2 className="h-5 w-5" />
+                  Verified. The bag matches what was submitted.
+                </div>
+              ) : (
+                <div className="space-y-1">
+                  <p className="font-medium text-destructive">Recorded as off.</p>
+                  <p className="text-sm">Expected {money(result.expected)} &middot; off by {money(result.difference)}.</p>
+                </div>
+              )}
+            </div>
+          )}
+
+          <DialogFooter>
+            {stage === "done" ? (
+              <Button type="button" onClick={close} data-testid="button-verify-done">Done</Button>
+            ) : (
+              <>
+                <Button type="button" variant="outline" onClick={close}>Cancel</Button>
+                <Button
+                  type="submit"
+                  disabled={verifyMutation.isPending || (stage === "note" && !note.trim())}
+                  data-testid="button-verify-submit"
+                >
+                  {verifyMutation.isPending ? "Checking..." : "Check"}
+                </Button>
+              </>
+            )}
+          </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+    </Card>
+  );
+}

@@ -14,8 +14,18 @@ in one step.
    - `ADMIN_PIN` - a 4-5 digit PIN for that login
    - `GOOGLE_SERVICE_ACCOUNT_EMAIL` / `GOOGLE_PRIVATE_KEY` - optional, see below (leave blank to skip)
 4. Review the monthly price shown on the Blueprint screen, then **Apply**.
-5. When the deploy finishes, open the service URL, tap **Employee Login**, and enter Employee ID `1` (or `ADMIN_LOGIN_ID` if you set it) and your PIN.
+5. When the deploy finishes, open the service URL, tap **Employee Login** (this is the owner sign-in), and enter Employee ID `1` (or `ADMIN_LOGIN_ID` if you set it) and your PIN.
 6. Once you're in, you can delete `ADMIN_NAME` / `ADMIN_PIN` from the service's Environment tab. They only matter on a brand-new empty database.
+
+## How companies, stores and logins fit together
+
+- **You (platform owner)** sign in on the main page. You see a list of companies; pick one to manage its Employees, Stores, Reports and Company (logo, color, login link) tabs. Only you can add or delete stores, since stores are what a company pays for.
+- **Each company has its own login page** at `https://<your-service>/c/<link-name>` (shown on the company's **Company** tab). Employees bookmark it. It shows the company's logo and colors, and only that company's Employee IDs work on it, so two companies can both use ID `100`.
+- **Roles**: *Employee* (counts the till at their assigned stores, one or more), *Manager* (also verifies deposits and manages employees at their stores), *Company Admin* (all stores in the company, can edit store settings, logo and color, but cannot add stores).
+- **PIN or password**: everyone uses a 4-5 digit PIN, but the platform owner and Company Admins may use a password of 12-72 characters instead (much harder to guess). Use the **PIN / Password** button in the header to change your own. Changing it signs out your other devices. After 5 wrong tries on an ID, that ID is locked for 15 minutes.
+- **Two-step login (free)**: the platform owner and Company Admins can turn on two-step login under **Security** in the header. It uses any authenticator app (Google/Microsoft Authenticator, Authy, 1Password...). After the PIN/password they enter a 6-digit code. Setup also gives 10 one-time recovery codes; save them somewhere safe. The secret is stored encrypted with `SESSION_SECRET`, so **don't change `SESSION_SECRET`** (if you do, two-step logins stop working and need resetting).
+- **Lost phone?** Use a recovery code at the code prompt. A Company Admin who is locked out can be reset by the platform owner (edit the employee → *Reset two-step login*). If the *owner* loses both phone and recovery codes: in Render → the service → Environment, add `RESET_OWNER_2FA` = `true`, let it redeploy, sign in with your PIN/password, set two-step login up again, then **delete `RESET_OWNER_2FA`** (while it's set, two-step login is switched off for the owner on every restart).
+- **Employees are never told** whether their count is off compared to the POS. It is flagged privately for the manager, who counts the deposit bag the next morning in **Morning Review** (a blind count: a wrong count asks for a recount before anything is revealed).
 
 Every push to `main` redeploys automatically. Database tables are created or
 updated on each deploy by `npm run db:migrate`.
@@ -44,4 +54,4 @@ Server (Burstable B1ms, high availability off).
 1. In Google Cloud Console, create a service account, enable the **Google Sheets API**, and generate a JSON key.
 2. Share your target Google Sheet with the service account's email as an Editor.
 3. Put the key's `client_email` and `private_key` into `GOOGLE_SERVICE_ACCOUNT_EMAIL` and `GOOGLE_PRIVATE_KEY`.
-4. In the app: Admin → Drawer Settings → paste the Sheet ID (the part of its URL between `/d/` and `/edit`).
+4. In the app: open the company → **Stores** → edit the store → paste the Sheet ID (the part of its URL between `/d/` and `/edit`).

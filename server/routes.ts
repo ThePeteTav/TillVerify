@@ -1,88 +1,210 @@
 import type { Express } from "express";
 import { createServer, type Server } from "http";
+import { z } from "zod";
 import { storage } from "./storage";
 import {
   insertReconciliationSchema,
-  insertSettingsSchema,
   insertEmployeeSchema,
   updateEmployeeSchema,
   storeSchema,
-  storeGroupSchema,
+  companySchema,
+  companyBrandingSchema,
+  vendorCheckSchema,
+  verifySchema,
   type Employee,
-  type Reconciliation,
+  type ReconciliationWithVendorChecks,
+  credentialProblem,
 } from "@shared/schema";
-import { setupAuth, isAuthenticated, requireRole } from "./auth";
+import { setupAuth, isAuthenticated, requireRole, publicCompany } from "./auth";
 import { generateReconciliationPDF, generateStoreWorkbook } from "./reportGenerator";
 import { submitToGoogleSheets } from "./googleSheets";
 
-const ADMIN_ONLY = ["admin"];
-const ADMIN_ROLES = ["admin", "manager"];
+const PLATFORM = ["admin"]; // the platform owner (you)
+const COMPANY_LEVEL = ["admin", "company_admin"];
+const STAFF_ADMINS = ["admin", "company_admin", "manager"];
 
-// Admins see every store. Managers are limited to their own store.
-// (undefined = no restriction.)
-function visibleStoreIds(employee: Employee): number[] | undefined {
-  if (employee.role === "admin") return undefined;
-  return employee.storeId ? [employee.storeId] : [];
-}
-
-function canSeeReconciliation(employee: Employee, rec: Reconciliation): boolean {
-  if (rec.userId === employee.id) return true;
-  if (employee.role === "admin") return true;
-  return employee.role === "manager" && !!employee.storeId && rec.storeId === employee.storeId;
-}
+const cents = (n: number) => Math.round(n * 100) / 100;
+const num = (v: unknown) => {
+  const n = parseFloat(String(v ?? 0));
+  return Number.isFinite(n) ? n : NaN;
+};
 
 function errorMessage(error: any): string {
-  if (error?.code === "23505") return "That name or Employee ID is already in use.";
-  if (error?.issues?.[0]) return `${error.issues[0].path.join(".")}: ${error.issues[0].message}`;
+  if (error?.code === "23505") return "That name, link name or Employee ID is already in use.";
+  if (error?.issues?.[0]) {
+    const issue = error.issues[0];
+    return issue.path?.length ? `${issue.path.join(".")}: ${issue.message}` : issue.message;
+  }
   return error?.message ?? "Something went wrong";
 }
+
+// The platform owner picks a company with ?companyId=; everyone else is fixed to their own.
+function companyScope(employee: Employee, requested: unknown): number | undefined {
+  if (employee.role === "admin") {
+    const id = parseInt(String(requested ?? ""));
+    return Number.isFinite(id) ? id : undefined;
+  }
+  return employee.companyId ?? -1; // -1 matches nothing
+}
+
+// Managers (and employees) only see the stores they are assigned to.
+async function storeScope(employee: Employee): Promise<number[] | undefined> {
+  if (employee.role === "admin" || employee.role === "company_admin") return undefined;
+  return storage.getEmployeeStoreIds(employee.id);
+}
+
+async function canSeeReconciliation(employee: Employee, rec: ReconciliationWithVendorChecks): Promise<boolean> {
+  if (rec.userId === employee.id) return true;
+  if (employee.role === "admin") return true;
+  if (employee.role === "company_admin") return rec.companyId === employee.companyId;
+  if (employee.role === "manager") {
+    const mine = await storage.getEmployeeStoreIds(employee.id);
+    return !!rec.storeId && mine.includes(rec.storeId);
+  }
+  return false;
+}
+
+// Employees are never told when their count is off. Anything that would reveal
+// the POS comparison or manager flags is removed before it is sent to them.
+function redactForStaff<T extends ReconciliationWithVendorChecks>(rec: T) {
+  const {
+    difference, expectedCash, needsReview, checkMismatchOverride,
+    verificationStatus, verifiedAt, verifiedBy, verifiedByName,
+    verifyCount1, verifyCount2, verificationNote,
+    ...safe
+  } = rec;
+  return safe;
+}
+
+const logoField = z
+  .string()
+  .max(3_000_000, "That logo file is too large")
+  .refine((v) => /^data:image\/(png|jpe?g|webp|gif);base64,/.test(v), "Logo must be a PNG, JPG, WEBP or GIF image");
+
+const companyUpdateSchema = z.object({
+  name: companySchema.shape.name.optional(),
+  slug: companySchema.shape.slug.optional(),
+  logo: logoField.nullable().optional(),
+  primaryColor: companyBrandingSchema.shape.primaryColor,
+});
 
 export async function registerRoutes(app: Express): Promise<Server> {
   setupAuth(app);
 
-  // --- This employee's store (starting cash, tolerance) ---
+  // --- Public: what a company's login page needs for branding ---
 
-  app.get("/api/my-store", isAuthenticated, async (req: any, res) => {
+  app.get("/api/public/company/:slug", async (req, res) => {
     try {
-      const store = req.employee.storeId ? await storage.getStore(req.employee.storeId) : undefined;
-      if (!store) {
-        return res.status(404).json({ error: "Your account is not assigned to a store. Ask an admin." });
+      const company = await storage.getCompanyBySlug(req.params.slug.toLowerCase());
+      if (!company) return res.status(404).json({ error: "Company not found" });
+      res.json(publicCompany(company));
+    } catch (error: any) {
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  // --- Companies (the platform owner's customers) ---
+
+  app.get("/api/companies", isAuthenticated, requireRole(STAFF_ADMINS), async (req: any, res) => {
+    try {
+      const emp: Employee = req.employee;
+      const list = emp.role === "admin" ? await storage.getCompanies() : await storage.getCompanies(emp.companyId ? [emp.companyId] : []);
+      res.json(list.map(publicCompany));
+    } catch (error: any) {
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  app.post("/api/companies", isAuthenticated, requireRole(PLATFORM), async (req, res) => {
+    try {
+      res.status(201).json(publicCompany(await storage.createCompany(companySchema.parse(req.body))));
+    } catch (error: any) {
+      res.status(400).json({ error: errorMessage(error) });
+    }
+  });
+
+  // Platform owner: name, link, logo, color. Company admin: logo and color of their own company only.
+  app.put("/api/companies/:id", isAuthenticated, requireRole(COMPANY_LEVEL), async (req: any, res) => {
+    try {
+      const emp: Employee = req.employee;
+      const id = parseInt(req.params.id);
+      if (emp.role !== "admin" && emp.companyId !== id) return res.status(403).json({ error: "Forbidden" });
+
+      const body = companyUpdateSchema.parse(req.body);
+      const patch: Record<string, unknown> = {};
+      if (body.logo !== undefined) patch.logo = body.logo;
+      if (body.primaryColor !== undefined) patch.primaryColor = body.primaryColor;
+      if (emp.role === "admin") {
+        if (body.name !== undefined) patch.name = body.name;
+        if (body.slug !== undefined) patch.slug = body.slug;
       }
-      res.json(store);
-    } catch (error: any) {
-      res.status(500).json({ error: error.message });
-    }
-  });
-
-  // --- Stores & store groups ---
-
-  app.get("/api/stores", isAuthenticated, requireRole(ADMIN_ROLES), async (req: any, res) => {
-    try {
-      res.json(await storage.getStores(visibleStoreIds(req.employee)));
-    } catch (error: any) {
-      res.status(500).json({ error: error.message });
-    }
-  });
-
-  app.post("/api/stores", isAuthenticated, requireRole(ADMIN_ONLY), async (req, res) => {
-    try {
-      res.status(201).json(await storage.createStore(storeSchema.parse(req.body)));
+      const updated = await storage.updateCompany(id, patch);
+      if (!updated) return res.status(404).json({ error: "Company not found" });
+      res.json(publicCompany(updated));
     } catch (error: any) {
       res.status(400).json({ error: errorMessage(error) });
     }
   });
 
-  app.put("/api/stores/:id", isAuthenticated, requireRole(ADMIN_ONLY), async (req, res) => {
+  app.delete("/api/companies/:id", isAuthenticated, requireRole(PLATFORM), async (req, res) => {
     try {
-      const store = await storage.updateStore(parseInt(req.params.id), storeSchema.parse(req.body));
+      const id = parseInt(req.params.id);
+      if (await storage.companyHasData(id)) {
+        return res.status(400).json({ error: "Remove this company's stores and employees first." });
+      }
+      await storage.deleteCompany(id);
+      res.status(204).end();
+    } catch (error: any) {
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  // --- Stores ---
+  // Only the platform owner adds or removes stores (stores are what a company pays for).
+  // A company admin can adjust the settings of the stores they already have.
+
+  app.get("/api/my-stores", isAuthenticated, async (req: any, res) => {
+    try {
+      res.json(await storage.getStoresForEmployee(req.employee));
+    } catch (error: any) {
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  app.get("/api/stores", isAuthenticated, requireRole(STAFF_ADMINS), async (req: any, res) => {
+    try {
+      const emp: Employee = req.employee;
+      res.json(await storage.getStores({ companyId: companyScope(emp, req.query.companyId), storeIds: await storeScope(emp) }));
+    } catch (error: any) {
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  app.post("/api/stores", isAuthenticated, requireRole(PLATFORM), async (req, res) => {
+    try {
+      const body = storeSchema.parse(req.body);
+      if (!body.companyId || !(await storage.getCompany(body.companyId))) {
+        return res.status(400).json({ error: "Pick which company this store belongs to." });
+      }
+      res.status(201).json(await storage.createStore(body.companyId, body));
+    } catch (error: any) {
+      res.status(400).json({ error: errorMessage(error) });
+    }
+  });
+
+  app.put("/api/stores/:id", isAuthenticated, requireRole(COMPANY_LEVEL), async (req: any, res) => {
+    try {
+      const emp: Employee = req.employee;
+      const store = await storage.getStore(parseInt(req.params.id));
       if (!store) return res.status(404).json({ error: "Store not found" });
-      res.json(store);
+      if (emp.role !== "admin" && store.companyId !== emp.companyId) return res.status(403).json({ error: "Forbidden" });
+      res.json(await storage.updateStore(store.id, storeSchema.parse(req.body)));
     } catch (error: any) {
       res.status(400).json({ error: errorMessage(error) });
     }
   });
 
-  app.delete("/api/stores/:id", isAuthenticated, requireRole(ADMIN_ONLY), async (req, res) => {
+  app.delete("/api/stores/:id", isAuthenticated, requireRole(PLATFORM), async (req, res) => {
     try {
       const id = parseInt(req.params.id);
       if ((await storage.countEmployeesInStore(id)) > 0) {
@@ -95,127 +217,126 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.get("/api/store-groups", isAuthenticated, requireRole(ADMIN_ONLY), async (_req, res) => {
-    try {
-      res.json(await storage.getGroups());
-    } catch (error: any) {
-      res.status(500).json({ error: error.message });
-    }
-  });
-
-  app.post("/api/store-groups", isAuthenticated, requireRole(ADMIN_ONLY), async (req, res) => {
-    try {
-      const { name } = storeGroupSchema.parse(req.body);
-      res.status(201).json(await storage.createGroup(name));
-    } catch (error: any) {
-      res.status(400).json({ error: errorMessage(error) });
-    }
-  });
-
-  app.put("/api/store-groups/:id", isAuthenticated, requireRole(ADMIN_ONLY), async (req, res) => {
-    try {
-      const { name } = storeGroupSchema.parse(req.body);
-      const group = await storage.updateGroup(parseInt(req.params.id), name);
-      if (!group) return res.status(404).json({ error: "Group not found" });
-      res.json(group);
-    } catch (error: any) {
-      res.status(400).json({ error: errorMessage(error) });
-    }
-  });
-
-  app.delete("/api/store-groups/:id", isAuthenticated, requireRole(ADMIN_ONLY), async (req, res) => {
-    try {
-      await storage.deleteGroup(parseInt(req.params.id));
-      res.status(204).end();
-    } catch (error: any) {
-      res.status(500).json({ error: error.message });
-    }
-  });
-
   // --- Employee management ---
-  // Admin: everyone, any store. Manager: only "employee" accounts in their own store.
+  // Platform owner: anyone, any company. Company admin: anyone in their company.
+  // Manager: only regular employees who share one of their stores.
 
-  app.get("/api/employees", isAuthenticated, requireRole(ADMIN_ROLES), async (req: any, res) => {
+  async function checkStoreAssignment(actor: Employee, companyId: number, role: string, storeIds: number[]): Promise<string | null> {
+    if (role === "company_admin") return null; // sees every store in the company anyway
+    if (storeIds.length === 0) return "Pick at least one store.";
+    const companyStores = await storage.getStores({ companyId });
+    const valid = new Set(companyStores.map((s) => s.id));
+    if (storeIds.some((id) => !valid.has(id))) return "One of those stores doesn't belong to this company.";
+    if (actor.role === "manager") {
+      const mine = new Set(await storage.getEmployeeStoreIds(actor.id));
+      if (storeIds.some((id) => !mine.has(id))) return "You can only use your own stores.";
+    }
+    return null;
+  }
+
+  app.get("/api/employees", isAuthenticated, requireRole(STAFF_ADMINS), async (req: any, res) => {
     try {
-      res.json(await storage.getAllEmployees(visibleStoreIds(req.employee)));
+      const emp: Employee = req.employee;
+      const list = await storage.getAllEmployees({ companyId: companyScope(emp, req.query.companyId), storeIds: await storeScope(emp) });
+      // A manager only manages regular employees; hide higher roles from them.
+      res.json(emp.role === "manager" ? list.filter((e) => e.role === "employee" || e.id === emp.id) : list);
     } catch (error: any) {
       res.status(500).json({ error: error.message });
     }
   });
 
-  app.post("/api/employees", isAuthenticated, requireRole(ADMIN_ROLES), async (req: any, res) => {
+  app.post("/api/employees", isAuthenticated, requireRole(STAFF_ADMINS), async (req: any, res) => {
     try {
-      const validated = insertEmployeeSchema.parse(req.body);
-      if (req.employee.role === "manager") {
-        if (validated.role !== "employee") {
-          return res.status(403).json({ error: "Managers can only add regular employees." });
-        }
-        validated.storeId = req.employee.storeId;
+      const actor: Employee = req.employee;
+      const body = insertEmployeeSchema.parse(req.body);
+
+      if (actor.role === "manager" && body.role !== "employee") {
+        return res.status(403).json({ error: "Managers can only add regular employees." });
       }
-      res.status(201).json(await storage.createEmployee(validated));
+      const secretProblem = credentialProblem(body.role, body.pin);
+      if (secretProblem) return res.status(400).json({ error: secretProblem });
+      const companyId = actor.role === "admin" ? body.companyId : actor.companyId;
+      if (!companyId || !(await storage.getCompany(companyId))) {
+        return res.status(400).json({ error: "Pick which company this person works for." });
+      }
+      const storeIds = body.role === "company_admin" ? [] : Array.from(new Set(body.storeIds));
+      const problem = await checkStoreAssignment(actor, companyId, body.role, storeIds);
+      if (problem) return res.status(400).json({ error: problem });
+
+      res.status(201).json(await storage.createEmployee({ ...body, companyId, storeIds }));
     } catch (error: any) {
       res.status(400).json({ error: errorMessage(error) });
     }
   });
 
-  app.put("/api/employees/:id", isAuthenticated, requireRole(ADMIN_ROLES), async (req: any, res) => {
-    try {
-      const validated = updateEmployeeSchema.parse(req.body);
-      const target = await storage.getEmployee(req.params.id);
-      if (!target) return res.status(404).json({ error: "Employee not found" });
-
-      if (req.employee.role === "manager") {
-        if (target.storeId !== req.employee.storeId || target.role !== "employee") {
-          return res.status(403).json({ error: "Managers can only edit regular employees in their own store." });
-        }
-        if ((validated.role && validated.role !== "employee") ||
-            (validated.storeId !== undefined && validated.storeId !== req.employee.storeId)) {
-          return res.status(403).json({ error: "Managers can't change role or store." });
-        }
+  async function loadManageable(actor: Employee, id: string) {
+    const target = await storage.getEmployee(id);
+    if (!target) return { error: { status: 404, message: "Employee not found" } };
+    if (target.role === "admin" && actor.role !== "admin") return { error: { status: 403, message: "Forbidden" } };
+    if (actor.role !== "admin" && target.companyId !== actor.companyId) return { error: { status: 403, message: "Forbidden" } };
+    if (actor.role === "manager") {
+      const mine = await storage.getEmployeeStoreIds(actor.id);
+      const theirs = await storage.getEmployeeStoreIds(target.id);
+      if (target.role !== "employee" || !theirs.some((s) => mine.includes(s))) {
+        return { error: { status: 403, message: "Managers can only manage regular employees at their own stores." } };
       }
-      if (target.id === req.employee.id && (validated.active === false || (validated.role && validated.role !== target.role))) {
+    }
+    return { target };
+  }
+
+  app.put("/api/employees/:id", isAuthenticated, requireRole(STAFF_ADMINS), async (req: any, res) => {
+    try {
+      const actor: Employee = req.employee;
+      const body = updateEmployeeSchema.parse(req.body);
+      const found = await loadManageable(actor, req.params.id);
+      if (found.error) return res.status(found.error.status).json({ error: found.error.message });
+      const target = found.target!;
+
+      if (actor.role === "manager" && body.role && body.role !== "employee") {
+        return res.status(403).json({ error: "Managers can't change roles." });
+      }
+      // Only the platform owner can turn off someone else's two-step login (for example, a lost phone).
+      if (body.resetTwoFactor && actor.role !== "admin") {
+        return res.status(403).json({ error: "Only the platform owner can reset two-step login." });
+      }
+      if (target.id === actor.id && (body.active === false || (body.role && body.role !== target.role))) {
         return res.status(400).json({ error: "You can't deactivate your own account or change your own role." });
       }
+      if (target.role === "admin" && body.role) {
+        return res.status(400).json({ error: "The platform owner's role can't be changed here." });
+      }
 
-      res.json(await storage.updateEmployee(req.params.id, validated));
+      const role = body.role ?? target.role;
+      // A new PIN/password must fit the role they will have after this change.
+      if (body.pin !== undefined) {
+        const secretProblem = credentialProblem(role, body.pin);
+        if (secretProblem) return res.status(400).json({ error: secretProblem });
+      }
+      if (body.storeIds !== undefined || body.role !== undefined) {
+        const storeIds = role === "company_admin" ? [] : Array.from(new Set(body.storeIds ?? (await storage.getEmployeeStoreIds(target.id))));
+        if (target.companyId && role !== "admin") {
+          const problem = await checkStoreAssignment(actor, target.companyId, role, storeIds);
+          if (problem) return res.status(400).json({ error: problem });
+        }
+        body.storeIds = target.role === "admin" ? undefined : storeIds;
+      }
+
+      res.json(await storage.updateEmployee(target.id, body));
     } catch (error: any) {
       res.status(400).json({ error: errorMessage(error) });
     }
   });
 
-  app.delete("/api/employees/:id", isAuthenticated, requireRole(ADMIN_ROLES), async (req: any, res) => {
+  app.delete("/api/employees/:id", isAuthenticated, requireRole(STAFF_ADMINS), async (req: any, res) => {
     try {
-      if (req.params.id === req.employee.id) {
-        return res.status(400).json({ error: "You cannot delete your own account" });
-      }
-      const target = await storage.getEmployee(req.params.id);
-      if (!target) return res.status(404).json({ error: "Employee not found" });
-      if (req.employee.role === "manager" &&
-          (target.storeId !== req.employee.storeId || target.role !== "employee")) {
-        return res.status(403).json({ error: "Managers can only remove regular employees in their own store." });
-      }
+      const actor: Employee = req.employee;
+      if (req.params.id === actor.id) return res.status(400).json({ error: "You cannot delete your own account" });
+      const found = await loadManageable(actor, req.params.id);
+      if (found.error) return res.status(found.error.status).json({ error: found.error.message });
       await storage.deleteEmployee(req.params.id);
       res.status(204).end();
     } catch (error: any) {
       res.status(500).json({ error: error.message });
-    }
-  });
-
-  // --- Company-wide settings (logo) ---
-
-  app.get("/api/settings", isAuthenticated, async (_req, res) => {
-    try {
-      res.json(await storage.getSettings());
-    } catch (error: any) {
-      res.status(500).json({ error: error.message });
-    }
-  });
-
-  app.put("/api/settings", isAuthenticated, requireRole(ADMIN_ONLY), async (req, res) => {
-    try {
-      res.json(await storage.updateSettings(insertSettingsSchema.parse(req.body)));
-    } catch (error: any) {
-      res.status(400).json({ error: errorMessage(error) });
     }
   });
 
@@ -224,34 +345,78 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.post("/api/reconciliations", isAuthenticated, async (req: any, res) => {
     try {
       const employee: Employee = req.employee;
-      const store = employee.storeId ? await storage.getStore(employee.storeId) : undefined;
+      const allowedStores = await storage.getStoresForEmployee(employee);
+      const wanted = req.body.storeId !== undefined ? parseInt(String(req.body.storeId)) : undefined;
+      const store = wanted !== undefined ? allowedStores.find((s) => s.id === wanted) : allowedStores.length === 1 ? allowedStores[0] : undefined;
       if (!store) {
-        return res.status(400).json({ error: "Your account is not assigned to a store. Ask an admin." });
+        return res.status(400).json({
+          error: allowedStores.length === 0
+            ? "Your account isn't assigned to a store. Ask your manager."
+            : "Pick which store you're reconciling for.",
+        });
       }
 
-      const totalChecks = parseFloat(req.body.check1Amount || '0') + parseFloat(req.body.check2Amount || '0') + parseFloat(req.body.check3Amount || '0');
-      const expectedDeposit = parseFloat(req.body.startingCash) + parseFloat(req.body.cashSales) + parseFloat(req.body.checkSales) - parseFloat(req.body.cashOut);
-      const actualDeposit = parseFloat(req.body.cashCount) + totalChecks;
-      const difference = actualDeposit - expectedDeposit;
-      const expectedCash = parseFloat(req.body.startingCash) + parseFloat(req.body.cashSales) - parseFloat(req.body.cashOut);
+      // Every check with an amount needs its date, number and name.
+      const checks = [1, 2, 3].map((n) => ({
+        n,
+        amount: num(req.body[`check${n}Amount`]),
+        date: String(req.body[`check${n}Date`] ?? "").trim(),
+        number: String(req.body[`check${n}Number`] ?? "").trim(),
+        name: String(req.body[`check${n}Name`] ?? "").trim(),
+      }));
+      for (const c of checks) {
+        if (Number.isNaN(c.amount)) return res.status(400).json({ error: `Check ${c.n} amount isn't a number.` });
+        if (c.amount > 0 && (!c.date || !c.number || !c.name)) {
+          return res.status(400).json({ error: `Check ${c.n} needs a date, check number and name.` });
+        }
+      }
+
+      const vendor = z.array(vendorCheckSchema).max(50).parse(req.body.vendorChecks ?? []);
+
+      const startingCash = num(req.body.startingCash);
+      const cashSales = num(req.body.cashSales);
+      const checkSales = num(req.body.checkSales);
+      const cashOut = num(req.body.cashOut);
+      const cashCount = num(req.body.cashCount);
+      if ([startingCash, cashSales, checkSales, cashOut, cashCount].some(Number.isNaN)) {
+        return res.status(400).json({ error: "One of the dollar amounts isn't a number." });
+      }
+
+      const totalChecks = checks.reduce((sum, c) => sum + c.amount, 0);
+      const checksMatch = Math.abs(totalChecks - checkSales) < 0.01;
+      const override = req.body.checkMismatchOverride === true;
+      if (!checksMatch && !override) {
+        return res.status(400).json({
+          code: "CHECK_MISMATCH",
+          error: `Check sales ($${checkSales.toFixed(2)}) doesn't match the checks entered ($${totalChecks.toFixed(2)}).`,
+        });
+      }
+
+      const expectedDeposit = cashSales + checkSales - cashOut;
+      const actualDeposit = (cashCount - startingCash) + totalChecks;
+      const difference = cents(actualDeposit - expectedDeposit);
+      const expectedCash = cents(startingCash + cashSales - cashOut);
+
+      // Silent flag for the manager's morning review. The employee is never told.
+      const needsReview = Math.abs(difference) > parseFloat(store.tolerance) || (!checksMatch && override);
 
       const validated = insertReconciliationSchema.parse({
         cashSales: req.body.cashSales,
         checkSales: req.body.checkSales,
         cashOut: req.body.cashOut,
         startingCash: req.body.startingCash,
-        check1Date: req.body.check1Date || null,
-        check1Number: req.body.check1Number || null,
-        check1Name: req.body.check1Name || null,
-        check1Amount: req.body.check1Amount || '0.00',
-        check2Date: req.body.check2Date || null,
-        check2Number: req.body.check2Number || null,
-        check2Name: req.body.check2Name || null,
-        check2Amount: req.body.check2Amount || '0.00',
-        check3Date: req.body.check3Date || null,
-        check3Number: req.body.check3Number || null,
-        check3Name: req.body.check3Name || null,
-        check3Amount: req.body.check3Amount || '0.00',
+        check1Date: checks[0].date || null,
+        check1Number: checks[0].number || null,
+        check1Name: checks[0].name || null,
+        check1Amount: checks[0].amount || '0.00',
+        check2Date: checks[1].date || null,
+        check2Number: checks[1].number || null,
+        check2Name: checks[1].name || null,
+        check2Amount: checks[1].amount || '0.00',
+        check3Date: checks[2].date || null,
+        check3Number: checks[2].number || null,
+        check3Name: checks[2].name || null,
+        check3Amount: checks[2].amount || '0.00',
         hundreds: req.body.hundreds,
         fifties: req.body.fifties,
         twenties: req.body.twenties,
@@ -263,76 +428,67 @@ export async function registerRoutes(app: Express): Promise<Server> {
         nickels: req.body.nickels,
         pennies: req.body.pennies,
         cashCount: req.body.cashCount,
-        expectedCash: expectedCash,
-        difference: difference,
+        expectedCash,
+        difference,
         notes: req.body.notes,
-        status: req.body.status || 'completed',
+        status: 'completed',
         userId: employee.id,
         userName: employee.name,
         storeId: store.id,
         storeName: store.name,
+        companyId: store.companyId,
+        needsReview,
+        checkMismatchOverride: !checksMatch && override,
       });
 
-      const reconciliation = await storage.createReconciliation(validated);
-      res.status(201).json(reconciliation);
+      const reconciliation = await storage.createReconciliation(validated, vendor);
+      res.status(201).json(redactForStaff(reconciliation));
     } catch (error: any) {
       res.status(400).json({ error: errorMessage(error) });
     }
   });
 
-  // History view: admin sees every store, manager sees their own store.
-  app.get("/api/reconciliations", isAuthenticated, requireRole(ADMIN_ROLES), async (req: any, res) => {
+  // History: platform owner (pick a company), company admin (their company), manager (their stores).
+  // ?review=1 lists submitted deposits still waiting for a manager to verify.
+  app.get("/api/reconciliations", isAuthenticated, requireRole(STAFF_ADMINS), async (req: any, res) => {
     try {
-      const scope = visibleStoreIds(req.employee);
-      let storeIds = scope;
+      const emp: Employee = req.employee;
+      const companyId = companyScope(emp, req.query.companyId);
+      let storeIds = await storeScope(emp);
       const wanted = req.query.storeId ? parseInt(req.query.storeId as string) : undefined;
-      if (wanted !== undefined) {
-        storeIds = scope && !scope.includes(wanted) ? [] : [wanted];
-      }
+      if (wanted !== undefined) storeIds = storeIds && !storeIds.includes(wanted) ? [] : [wanted];
       const limit = req.query.limit ? parseInt(req.query.limit as string) : 200;
-      res.json(await storage.getReconciliations({ storeIds, limit }));
+      res.json(await storage.getReconciliations({ companyId, storeIds, limit, pendingReview: req.query.review === "1" }));
     } catch (error: any) {
       res.status(500).json({ error: error.message });
     }
   });
 
-  // Excel log: one workbook, one tab per store. Optional ?storeId= or ?groupId=,
-  // plus ?from=YYYY-MM-DD&to=YYYY-MM-DD.
-  app.get("/api/export/excel", isAuthenticated, requireRole(ADMIN_ROLES), async (req: any, res) => {
+  // Excel log: one workbook, one tab per store. ?storeId= for one store, or ?companyId= (platform owner)
+  // for everything the company owns; optional ?from=YYYY-MM-DD&to=YYYY-MM-DD.
+  app.get("/api/export/excel", isAuthenticated, requireRole(STAFF_ADMINS), async (req: any, res) => {
     try {
-      const scope = visibleStoreIds(req.employee);
-      let ids = scope;
-      let label = "all-stores";
-
-      if (req.query.storeId) {
-        const id = parseInt(req.query.storeId as string);
-        ids = scope && !scope.includes(id) ? [] : [id];
-        label = "store";
-      } else if (req.query.groupId) {
-        const groupIds = await storage.getStoreIdsInGroup(parseInt(req.query.groupId as string));
-        ids = scope ? groupIds.filter((id) => scope.includes(id)) : groupIds;
-        label = "store-group";
+      const emp: Employee = req.employee;
+      const companyId = companyScope(emp, req.query.companyId);
+      let storeIds = await storeScope(emp);
+      const wanted = req.query.storeId ? parseInt(req.query.storeId as string) : undefined;
+      if (wanted !== undefined) storeIds = storeIds && !storeIds.includes(wanted) ? [] : [wanted];
+      if (companyId === undefined && wanted === undefined) {
+        return res.status(400).json({ error: "Pick a company to export." });
       }
 
       const from = req.query.from ? new Date(`${req.query.from}T00:00:00`) : undefined;
       const to = req.query.to ? new Date(`${req.query.to}T23:59:59.999`) : undefined;
 
-      const storeList = await storage.getStores(ids);
-      const records = await storage.getReconciliations({
-        storeIds: storeList.map((s) => s.id),
-        from,
-        to,
-        limit: 100000,
-      });
+      const storeList = await storage.getStores({ companyId, storeIds });
+      const records = await storage.getReconciliations({ storeIds: storeList.map((s) => s.id), from, to, limit: 100000 });
 
       const buffer = generateStoreWorkbook(
-        storeList.map((s) => ({
-          name: s.name,
-          reconciliations: records.filter((r) => r.storeId === s.id),
-        })),
+        storeList.map((s) => ({ name: s.name, reconciliations: records.filter((r) => r.storeId === s.id) })),
       );
 
       const stamp = new Date().toISOString().slice(0, 10);
+      const label = (wanted !== undefined ? "store" : (storeList[0]?.companyName ?? "company")).replace(/[^A-Za-z0-9]+/g, "-");
       res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
       res.setHeader('Content-Disposition', `attachment; filename=TillVerify-${label}-${stamp}.xlsx`);
       res.send(buffer);
@@ -343,32 +499,25 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.get("/api/reconciliations/:id", isAuthenticated, async (req: any, res) => {
     try {
+      const emp: Employee = req.employee;
       const reconciliation = await storage.getReconciliation(parseInt(req.params.id));
-      if (!reconciliation) {
-        return res.status(404).json({ error: "Reconciliation not found" });
-      }
-      if (!canSeeReconciliation(req.employee, reconciliation)) {
-        return res.status(403).json({ error: "Forbidden" });
-      }
-      res.json(reconciliation);
+      if (!reconciliation) return res.status(404).json({ error: "Reconciliation not found" });
+      if (!(await canSeeReconciliation(emp, reconciliation))) return res.status(403).json({ error: "Forbidden" });
+      res.json(emp.role === "employee" ? redactForStaff(reconciliation) : reconciliation);
     } catch (error: any) {
       res.status(500).json({ error: error.message });
     }
   });
 
-  app.get("/api/reconciliations/:id/pdf", isAuthenticated, async (req: any, res) => {
+  app.get("/api/reconciliations/:id/pdf", isAuthenticated, requireRole(STAFF_ADMINS), async (req: any, res) => {
     try {
       const id = parseInt(req.params.id);
       const reconciliation = await storage.getReconciliation(id);
-      if (!reconciliation) {
-        return res.status(404).json({ error: "Reconciliation not found" });
-      }
-      if (!canSeeReconciliation(req.employee, reconciliation)) {
-        return res.status(403).json({ error: "Forbidden" });
-      }
+      if (!reconciliation) return res.status(404).json({ error: "Reconciliation not found" });
+      if (!(await canSeeReconciliation(req.employee, reconciliation))) return res.status(403).json({ error: "Forbidden" });
 
-      const settings = await storage.getSettings();
-      const pdfBuffer = generateReconciliationPDF(reconciliation, settings);
+      const company = reconciliation.companyId ? await storage.getCompany(reconciliation.companyId) : undefined;
+      const pdfBuffer = generateReconciliationPDF(reconciliation, company?.logo);
 
       res.setHeader('Content-Type', 'application/pdf');
       res.setHeader('Content-Disposition', `attachment; filename=reconciliation-${id}.pdf`);
@@ -378,23 +527,18 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  // Submitting is required: it finalizes the record in the app's own log (the
-  // source for the Excel export). If the store has a Google Sheet configured a
-  // copy is pushed too, but a Google failure never blocks the submission.
+  // Submitting is required: it finalizes the record in the app's own log (the source
+  // for the Excel export). A store's Google Sheet copy is optional and never blocks it.
   app.post("/api/reconciliations/:id/submit", isAuthenticated, async (req: any, res) => {
     try {
       const id = parseInt(req.params.id);
       const reconciliation = await storage.getReconciliation(id);
 
-      if (!reconciliation) {
-        return res.status(404).json({ error: "Reconciliation not found" });
-      }
+      if (!reconciliation) return res.status(404).json({ error: "Reconciliation not found" });
       if (reconciliation.userId !== req.employee.id) {
         return res.status(403).json({ error: "Forbidden: You can only submit your own reconciliations" });
       }
-      if (reconciliation.isSubmitted) {
-        return res.status(400).json({ error: "This reconciliation has already been submitted" });
-      }
+      if (reconciliation.isSubmitted) return res.status(400).json({ error: "This reconciliation has already been submitted" });
 
       await storage.markReconciliationAsSubmitted(id);
 
@@ -407,9 +551,49 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }
       }
 
-      res.json(await storage.getReconciliation(id));
+      res.json(redactForStaff((await storage.getReconciliation(id))!));
     } catch (error: any) {
       res.status(500).json({ error: error.message });
+    }
+  });
+
+  // Morning deposit verification. The manager counts the deposit bag BEFORE seeing
+  // what was submitted. Match = verified. No match = count again; if the second
+  // count still doesn't match, it is recorded as confirmed off (a note is required).
+  app.post("/api/reconciliations/:id/verify", isAuthenticated, requireRole(STAFF_ADMINS), async (req: any, res) => {
+    try {
+      const emp: Employee = req.employee;
+      const body = verifySchema.parse(req.body);
+      const rec = await storage.getReconciliation(parseInt(req.params.id));
+      if (!rec) return res.status(404).json({ error: "Reconciliation not found" });
+      if (!(await canSeeReconciliation(emp, rec))) return res.status(403).json({ error: "Forbidden" });
+      if (rec.userId === emp.id) return res.status(403).json({ error: "Someone else needs to verify your deposit." });
+      if (!rec.isSubmitted) return res.status(400).json({ error: "This deposit hasn't been submitted yet." });
+      if (rec.verificationStatus !== "pending") return res.status(400).json({ error: "This deposit was already verified." });
+
+      const checks = [rec.check1Amount, rec.check2Amount, rec.check3Amount].reduce((sum, v) => sum + num(v), 0);
+      const expected = cents((num(rec.cashCount) - num(rec.startingCash)) + checks + rec.vendorCheckTotal);
+      const matches = (n: number) => Math.abs(n - expected) < 0.005;
+      const who = { verifiedBy: emp.id, verifiedByName: emp.name };
+
+      if (matches(body.count1)) {
+        await storage.saveVerification(rec.id, { ...who, status: "verified", count1: body.count1 });
+        return res.json({ result: "verified" });
+      }
+      if (body.count2 === undefined) {
+        return res.json({ result: "recount_needed" });
+      }
+      if (matches(body.count2)) {
+        await storage.saveVerification(rec.id, { ...who, status: "verified", count1: body.count1, count2: body.count2, note: body.note });
+        return res.json({ result: "verified", firstCountWasOff: true });
+      }
+      if (!body.note?.trim()) {
+        return res.status(400).json({ error: "Add a note about what you think happened.", code: "NOTE_REQUIRED" });
+      }
+      await storage.saveVerification(rec.id, { ...who, status: "confirmed_off", count1: body.count1, count2: body.count2, note: body.note.trim() });
+      res.json({ result: "confirmed_off", expected, difference: cents(body.count2 - expected) });
+    } catch (error: any) {
+      res.status(400).json({ error: errorMessage(error) });
     }
   });
 

@@ -5,6 +5,7 @@ import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Calculator, FileText, Banknote } from "lucide-react";
+import NumericField from "@/components/NumericField";
 
 export interface SalesData {
   cashSales: number;
@@ -19,9 +20,10 @@ interface SalesEntryFormProps {
   onSubmit: () => void;
   isLoading?: boolean;
   startingCash?: number;
+  disabled?: boolean;
 }
 
-export default function SalesEntryForm({ onSalesDataChange, onSubmit, isLoading, startingCash = 0 }: SalesEntryFormProps) {
+export default function SalesEntryForm({ onSalesDataChange, onSubmit, isLoading, startingCash = 0, disabled }: SalesEntryFormProps) {
   const [salesData, setSalesData] = useState<SalesData>({
     cashSales: 0,
     checkSales: 0,
@@ -42,8 +44,6 @@ export default function SalesEntryForm({ onSalesDataChange, onSubmit, isLoading,
     onSalesDataChange(newData);
   };
 
-  const expectedCashInDrawer = salesData.startingCash + salesData.cashSales - salesData.cashOut;
-
   return (
     <div className="space-y-6">
       <Card>
@@ -58,14 +58,12 @@ export default function SalesEntryForm({ onSalesDataChange, onSubmit, isLoading,
             <div className="space-y-2">
               <Label htmlFor="startingCash" className="flex items-center gap-2">
                 <Banknote className="h-4 w-4" />
-                Starting Cash (From Settings)
+                Starting Cash (set for your store)
               </Label>
               <Input
                 id="startingCash"
-                type="number"
-                step="0.01"
-                min="0"
-                value={salesData.startingCash}
+                type="text"
+                value={`$${salesData.startingCash.toFixed(2)}`}
                 disabled
                 data-testid="input-starting-cash"
                 className="bg-muted"
@@ -77,13 +75,10 @@ export default function SalesEntryForm({ onSalesDataChange, onSubmit, isLoading,
                 <Banknote className="h-4 w-4" />
                 Cash Sales
               </Label>
-              <Input
+              <NumericField
                 id="cashSales"
-                type="number"
-                step="0.01"
-                min="0"
                 value={salesData.cashSales}
-                onChange={(e) => handleInputChange('cashSales', parseFloat(e.target.value) || 0)}
+                onValueChange={(n) => handleInputChange('cashSales', n)}
                 data-testid="input-cash-sales"
               />
             </div>
@@ -93,13 +88,10 @@ export default function SalesEntryForm({ onSalesDataChange, onSubmit, isLoading,
                 <FileText className="h-4 w-4" />
                 Check Sales
               </Label>
-              <Input
+              <NumericField
                 id="checkSales"
-                type="number"
-                step="0.01"
-                min="0"
                 value={salesData.checkSales}
-                onChange={(e) => handleInputChange('checkSales', parseFloat(e.target.value) || 0)}
+                onValueChange={(n) => handleInputChange('checkSales', n)}
                 data-testid="input-check-sales"
               />
             </div>
@@ -109,13 +101,10 @@ export default function SalesEntryForm({ onSalesDataChange, onSubmit, isLoading,
                 <Banknote className="h-4 w-4" />
                 Cash Out / Withdrawals
               </Label>
-              <Input
+              <NumericField
                 id="cashOut"
-                type="number"
-                step="0.01"
-                min="0"
                 value={salesData.cashOut}
-                onChange={(e) => handleInputChange('cashOut', parseFloat(e.target.value) || 0)}
+                onValueChange={(n) => handleInputChange('cashOut', n)}
                 data-testid="input-cash-out"
               />
             </div>
@@ -134,31 +123,15 @@ export default function SalesEntryForm({ onSalesDataChange, onSubmit, isLoading,
         </CardContent>
       </Card>
 
-      <Card>
-        <CardContent className="pt-6">
-          <div className="space-y-2 mb-4">
-            <div className="flex justify-between">
-              <span>Expected Cash in Drawer:</span>
-              <span className="font-medium" data-testid="text-expected-cash">
-                ${expectedCashInDrawer.toFixed(2)}
-              </span>
-            </div>
-            <div className="text-sm text-muted-foreground">
-              Starting Cash + Cash Sales - Cash Out
-            </div>
-          </div>
-          <Button 
-            onClick={onSubmit} 
-            className="w-full" 
-            size="lg"
-            disabled={isLoading}
-            data-testid="button-submit-sales"
-          >
-            {isLoading ? "Processing..." : "Submit Sales Data"}
-          </Button>
-        </CardContent>
-      </Card>
+      <Button
+        onClick={onSubmit}
+        className="w-full"
+        size="lg"
+        disabled={isLoading || disabled}
+        data-testid="button-submit-sales"
+      >
+        {isLoading ? "Processing..." : "Continue to Cash Count"}
+      </Button>
     </div>
   );
 }
-

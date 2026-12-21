@@ -145,8 +145,11 @@ export default function Landing() {
       <Dialog open={loginOpen} onOpenChange={setLoginOpen}>
         <DialogContent className="sm:max-w-md">
           <DialogTitle className="sr-only">Employee Login</DialogTitle>
-          <div className="flex justify-center">
+          <div className="flex flex-col items-center gap-3">
             <PinLogin />
+            <p className="text-xs text-muted-foreground text-center max-w-xs">
+              This is the TillVerify owner sign-in. Employees: please use your company's own login link.
+            </p>
           </div>
         </DialogContent>
       </Dialog>

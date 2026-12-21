@@ -1,0 +1,120 @@
+import type { Role } from "@/hooks/useAuth";
+
+export interface Company {
+  id: number;
+  name: string;
+  slug: string;
+  logo: string | null;
+  primaryColor: string;
+}
+
+export interface StoreRow {
+  id: number;
+  name: string;
+  companyId: number;
+  companyName: string | null;
+  startingCash: string;
+  tolerance: string;
+  requireManagerApproval: boolean;
+  googleSheetId: string | null;
+}
+
+export interface EmployeeRow {
+  id: string;
+  loginId: string;
+  name: string;
+  role: Role;
+  active: boolean;
+  totpEnabled: boolean;
+  companyId: number | null;
+  stores: { id: number; name: string }[];
+}
+
+export interface VendorCheckRow {
+  id: number;
+  checkDate: string;
+  checkNumber: string;
+  name: string;
+  amount: string;
+}
+
+export interface ReconciliationRow {
+  id: number;
+  storeId: number | null;
+  storeName: string | null;
+  companyId: number | null;
+  userName: string;
+  createdAt: string;
+  submittedAt: string | null;
+  cashCount: string;
+  startingCash: string;
+  checkSales: string;
+  cashSales: string;
+  difference: string | null;
+  needsReview: boolean;
+  checkMismatchOverride: boolean;
+  verificationStatus: "pending" | "verified" | "confirmed_off" | "not_required";
+  verifiedByName: string | null;
+  verifiedAt: string | null;
+  vendorChecks: VendorCheckRow[];
+  vendorCheckTotal: number;
+  check1Amount: string | null;
+  check2Amount: string | null;
+  check3Amount: string | null;
+}
+
+export const ROLE_LABELS: Record<Role, string> = {
+  employee: "Employee",
+  manager: "Manager",
+  company_admin: "Company Admin",
+  admin: "Platform Owner",
+};
+
+export const money = (n: number | string | null | undefined) => {
+  const v = Number(n) || 0;
+  return `${v < 0 ? "-" : ""}$${Math.abs(v).toFixed(2)}`;
+};
+
+export function cleanError(error: Error): string {
+  const text = error.message.replace(/^\d+:\s*/, "");
+  try {
+    const parsed = JSON.parse(text);
+    return parsed.error ?? parsed.message ?? text;
+  } catch {
+    return text;
+  }
+}
+
+// Downloads through the same logged-in request the rest of the app uses.
+export async function downloadFile(url: string, fallbackName: string) {
+  const res = await fetch(url, { credentials: "include" });
+  if (!res.ok) {
+    const text = await res.text();
+    let message = text;
+    try {
+      const parsed = JSON.parse(text);
+      message = parsed.error ?? parsed.message ?? text;
+    } catch {}
+    throw new Error(message || `Download failed (${res.status})`);
+  }
+  const disposition = res.headers.get("Content-Disposition") ?? "";
+  const match = /filename=([^;]+)/.exec(disposition);
+  const filename = match ? match[1].replace(/"/g, "") : fallbackName;
+  const blob = await res.blob();
+  const href = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = href;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(href);
+}
+
+/** Adds ?companyId= when the platform owner is browsing a company. */
+export function withCompany(url: string, companyId: number | null | undefined) {
+  if (!companyId) return url;
+  return `${url}${url.includes("?") ? "&" : "?"}companyId=${companyId}`;
+}
+
+export const loginLink = (slug: string) => `${window.location.origin}/c/${slug}`;

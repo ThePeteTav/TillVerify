@@ -1,13 +1,25 @@
-import { useQuery } from "@tanstack/react-query";
-import { getQueryFn } from "@/lib/queryClient";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { apiRequest, getQueryFn } from "@/lib/queryClient";
+
+export type Role = "employee" | "manager" | "company_admin" | "admin";
+
+export interface CompanyBrand {
+  id: number;
+  name: string;
+  slug: string;
+  logo: string | null;
+  primaryColor: string;
+}
 
 export interface AuthUser {
   id: string;
   loginId: string;
   name: string;
-  role: "employee" | "manager" | "admin";
-  storeId: number | null;
-  storeName: string | null;
+  role: Role;
+  twoFactorEnabled: boolean;
+  companyId: number | null;
+  company: CompanyBrand | null;
+  stores: { id: number; name: string }[];
 }
 
 export function useAuth() {
@@ -23,5 +35,24 @@ export function useAuth() {
     user: user ?? undefined,
     isLoading,
     isAuthenticated: !!user,
+  };
+}
+
+export function useLogout() {
+  const queryClient = useQueryClient();
+  return async () => {
+    const slug = queryClient.getQueryData<AuthUser | null>(["/api/auth/user"])?.company?.slug;
+    try {
+      await apiRequest("POST", "/api/auth/logout");
+    } catch {
+      // Even if the request fails, drop the local session view.
+    }
+    // Mark as logged out first (this switches the screen to the login page),
+    // then forget everything else cached for this person.
+    queryClient.setQueryData(["/api/auth/user"], null);
+    queryClient.removeQueries({ predicate: (q) => q.queryKey[0] !== "/api/auth/user" });
+    // Back to the company's own login page, so they can sign in again right away.
+    // A full page load also guarantees nothing from the old session is left on screen.
+    window.location.assign(slug ? `/c/${slug}` : "/");
   };
 }

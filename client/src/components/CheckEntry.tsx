@@ -4,6 +4,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { FileText, Plus, Trash2 } from "lucide-react";
+import NumericField from "@/components/NumericField";
 
 export interface CheckData {
   check1Date: string;
@@ -109,7 +110,7 @@ export default function CheckEntry({ onCheckDataChange }: CheckEntryProps) {
             </div>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               <div className="space-y-2">
-                <Label htmlFor={`check${check.id}Date`}>Check Date</Label>
+                <Label htmlFor={`check${check.id}Date`}>Check Date <span className="text-destructive">*</span></Label>
                 <Input
                   id={`check${check.id}Date`}
                   type="date"
@@ -119,7 +120,7 @@ export default function CheckEntry({ onCheckDataChange }: CheckEntryProps) {
                 />
               </div>
               <div className="space-y-2">
-                <Label htmlFor={`check${check.id}Number`}>Check #</Label>
+                <Label htmlFor={`check${check.id}Number`}>Check # <span className="text-destructive">*</span></Label>
                 <Input
                   id={`check${check.id}Number`}
                   type="text"
@@ -130,7 +131,7 @@ export default function CheckEntry({ onCheckDataChange }: CheckEntryProps) {
                 />
               </div>
               <div className="space-y-2">
-                <Label htmlFor={`check${check.id}Name`}>Name on Check</Label>
+                <Label htmlFor={`check${check.id}Name`}>Name on Check <span className="text-destructive">*</span></Label>
                 <Input
                   id={`check${check.id}Name`}
                   type="text"
@@ -142,14 +143,10 @@ export default function CheckEntry({ onCheckDataChange }: CheckEntryProps) {
               </div>
               <div className="space-y-2">
                 <Label htmlFor={`check${check.id}Amount`}>Amount</Label>
-                <Input
+                <NumericField
                   id={`check${check.id}Amount`}
-                  type="number"
-                  step="0.01"
-                  min="0"
-                  placeholder="0.00"
-                  value={check.amount || ''}
-                  onChange={(e) => handleCheckChange(check.id, 'amount', parseFloat(e.target.value) || 0)}
+                  value={check.amount}
+                  onValueChange={(n) => handleCheckChange(check.id, 'amount', n)}
                   data-testid={`input-check${index + 1}-amount`}
                 />
               </div>
@@ -180,4 +177,15 @@ export default function CheckEntry({ onCheckDataChange }: CheckEntryProps) {
       </CardContent>
     </Card>
   );
+}
+
+/** Returns a message if any check with an amount is missing its date, number or name. */
+export function checkProblems(data: CheckData): string | null {
+  for (const n of [1, 2, 3] as const) {
+    const amount = data[`check${n}Amount`];
+    if (amount > 0 && (!data[`check${n}Date`] || !data[`check${n}Number`].trim() || !data[`check${n}Name`].trim())) {
+      return `Check #${n} needs a date, check number and name.`;
+    }
+  }
+  return null;
 }

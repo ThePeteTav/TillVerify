@@ -1,9 +1,9 @@
 import { useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { DollarSign, Coins } from "lucide-react";
+import NumericField from "@/components/NumericField";
 
 interface DenominationCounts {
   hundreds: number;
@@ -85,12 +85,11 @@ export default function DenominationInput({ onCountsChange }: DenominationInputP
                     {denom.label}
                   </Label>
                   <div className="flex items-center gap-2">
-                    <Input
+                    <NumericField
                       id={denom.key}
-                      type="number"
-                      min="0"
+                      integer
                       value={counts[denom.key]}
-                      onChange={(e) => handleCountChange(denom.key, e.target.value)}
+                      onValueChange={(n) => handleCountChange(denom.key, String(n))}
                       className="w-24"
                       data-testid={`input-${denom.key}`}
                     />
