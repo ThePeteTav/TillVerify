@@ -13,8 +13,26 @@ export const sessions = pgTable(
   (table) => [index("IDX_session_expire").on(table.expire)],
 );
 
+export const storeGroups = pgTable("store_groups", {
+  id: serial("id").primaryKey(),
+  name: varchar("name").notNull().unique(),
+});
+
+export const stores = pgTable("stores", {
+  id: serial("id").primaryKey(),
+  name: varchar("name").notNull().unique(),
+  groupId: integer("group_id"),
+  startingCash: decimal("starting_cash", { precision: 10, scale: 2 }).notNull().default('200.00'),
+  tolerance: decimal("tolerance", { precision: 10, scale: 2 }).notNull().default('5.00'),
+  requireManagerApproval: boolean("require_manager_approval").notNull().default(true),
+  googleSheetId: text("google_sheet_id"),
+  createdAt: timestamp("created_at").defaultNow(),
+});
+
 export const employees = pgTable("employees", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  loginId: varchar("login_id").notNull().unique(),
+  storeId: integer("store_id"),
   name: varchar("name").notNull(),
   pinHash: varchar("pin_hash").notNull(),
   role: text("role").notNull().default('employee'), // 'employee' | 'manager' | 'admin'
@@ -25,10 +43,6 @@ export const employees = pgTable("employees", {
 
 export const settings = pgTable("settings", {
   id: serial("id").primaryKey(),
-  startingCash: decimal("starting_cash", { precision: 10, scale: 2 }).notNull().default('200.00'),
-  tolerance: decimal("tolerance", { precision: 10, scale: 2 }).notNull().default('5.00'),
-  requireManagerApproval: boolean("require_manager_approval").notNull().default(true),
-  googleSheetId: text("google_sheet_id"),
   companyLogo: text("company_logo"),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });
@@ -37,6 +51,8 @@ export const reconciliations = pgTable("reconciliations", {
   id: serial("id").primaryKey(),
   userId: varchar("user_id").notNull(),
   userName: text("user_name").notNull(),
+  storeId: integer("store_id"),
+  storeName: text("store_name"),
 
   cashSales: decimal("cash_sales", { precision: 10, scale: 2 }).notNull(),
   checkSales: decimal("check_sales", { precision: 10, scale: 2 }).notNull(),
@@ -81,30 +97,45 @@ export const reconciliations = pgTable("reconciliations", {
   createdAt: timestamp("created_at").notNull().defaultNow(),
 });
 
-export const insertEmployeeSchema = createInsertSchema(employees).omit({
-  id: true,
-  createdAt: true,
-  updatedAt: true,
-  pinHash: true,
-}).extend({
+const loginIdSchema = z.string().regex(/^\d{1,8}$/, "Employee ID must be 1-8 digits");
+
+export const insertEmployeeSchema = z.object({
+  loginId: loginIdSchema,
+  name: z.string().min(1),
   role: z.enum(['employee', 'manager', 'admin']).default('employee'),
+  storeId: z.number().int().nullable().optional(),
+  active: z.boolean().optional(),
   pin: z.string().regex(/^\d{4,5}$/, "PIN must be 4-5 digits"),
 });
 
 export const updateEmployeeSchema = z.object({
+  loginId: loginIdSchema.optional(),
   name: z.string().min(1).optional(),
   role: z.enum(['employee', 'manager', 'admin']).optional(),
+  storeId: z.number().int().nullable().optional(),
   active: z.boolean().optional(),
   pin: z.string().regex(/^\d{4,5}$/, "PIN must be 4-5 digits").optional(),
 });
 
-export const insertSettingsSchema = createInsertSchema(settings).omit({
-  id: true,
-  updatedAt: true,
-}).extend({
-  startingCash: z.preprocess((val) => String(val), z.string()),
-  tolerance: z.preprocess((val) => String(val), z.string()),
-  googleSheetId: z.string().optional(),
+const money = z.preprocess(
+  (val) => String(val),
+  z.string().regex(/^\d+(\.\d{1,2})?$/, "Enter a dollar amount"),
+);
+
+export const storeSchema = z.object({
+  name: z.string().min(1),
+  groupId: z.number().int().nullable().optional(),
+  startingCash: money,
+  tolerance: money,
+  requireManagerApproval: z.boolean(),
+  googleSheetId: z.string().nullable().optional(),
+});
+
+export const storeGroupSchema = z.object({
+  name: z.string().min(1),
+});
+
+export const insertSettingsSchema = z.object({
   companyLogo: z.string().optional(),
 });
 
@@ -124,6 +155,9 @@ export const insertReconciliationSchema = createInsertSchema(reconciliations).om
   check3Amount: z.preprocess((val) => val ? String(val) : '0.00', z.string().optional()),
 });
 
+export type Store = typeof stores.$inferSelect;
+export type StoreGroup = typeof storeGroups.$inferSelect;
+export type StoreInput = z.infer<typeof storeSchema>;
 export type Employee = typeof employees.$inferSelect;
 export type PublicEmployee = Omit<Employee, 'pinHash'>;
 export type InsertEmployee = z.infer<typeof insertEmployeeSchema>;

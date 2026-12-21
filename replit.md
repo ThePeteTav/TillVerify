@@ -45,7 +45,7 @@ Preferred communication style: Simple, everyday language.
 - `/api/reconciliations/:id/submit` - Submit reconciliation to Google Sheets (POST)
 - `/api/reports/*` - Generate PDF and Excel reports
 
-**Authentication**: PIN-based login. Employees pick their name from a list and enter a 4-5 digit PIN (bcrypt-hashed at rest) that acts as their digital signature; the login endpoint is rate-limited per IP. Session-based authentication with PostgreSQL session store (connect-pg-simple). Sessions configured with 7-day TTL and secure HTTP-only cookies. A `role` field ('employee' | 'manager' | 'admin') gates the admin panel and its APIs.
+**Authentication**: PIN-based login. Employees type a numeric Employee ID plus a 4-5 digit PIN (bcrypt-hashed at rest) that acts as their digital signature. Each employee belongs to a store; managers are limited to their own store, admins see all stores. The login endpoint is rate-limited per IP and per Employee ID (5 wrong PINs = 15 minute lockout). Stores (with their own starting cash/tolerance/Google Sheet) can be grouped; the Excel export builds one workbook with a tab per store. Session-based authentication with PostgreSQL session store (connect-pg-simple). Sessions configured with 7-day TTL and secure HTTP-only cookies. A `role` field ('employee' | 'manager' | 'admin') gates the admin panel and its APIs.
 
 **Database ORM**: Drizzle ORM with the standard `pg` (node-postgres) driver, compatible with any Postgres host (Azure Database for PostgreSQL, Neon, etc.). Schema-first approach with TypeScript type generation. Migrations managed via drizzle-kit.
 
@@ -100,8 +100,8 @@ Preferred communication style: Simple, everyday language.
 **Provider**: Self-hosted PIN login (no external identity provider)
 
 **Flow**: 
-1. Unauthenticated users see a landing page; "Employee Login" opens a picker of active employee names
-2. Employee selects their name and enters their PIN on a numeric keypad
+1. Unauthenticated users see a landing page; "Employee Login" opens an Employee ID + PIN form
+2. Employee types their ID and PIN (keyboard / number pad)
 3. Server verifies the PIN against the bcrypt hash and creates a server-side session
 4. Session cookie enables authenticated API access
 
@@ -113,7 +113,7 @@ Preferred communication style: Simple, everyday language.
 
 **Authorization**: `isAuthenticated` middleware loads the employee fresh from the DB on every request (so deactivating an employee revokes access immediately). `requireRole(['admin','manager'])` gates employee management, settings writes, and the all-history reports/reconciliations endpoints. Plain employees can only read/export their own reconciliations.
 
-**Bootstrapping the first admin**: since employees can only be created from the admin panel, and the admin panel requires an admin to log in, run `npm run seed:admin -- "Full Name" <PIN>` once against the target database to create the first admin account.
+**Bootstrapping the first admin**: since employees can only be created from the admin panel, and the admin panel requires an admin to log in, run `npm run seed:admin -- "Full Name" <employee id> <PIN>` once against the target database to create the first admin account.
 
 ### External Dependencies
 

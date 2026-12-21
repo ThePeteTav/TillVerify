@@ -8,6 +8,13 @@
       "when": 1788468774369,
       "tag": "0000_luxuriant_bug",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1797885827723,
+      "tag": "0001_friendly_cyclops",
+      "breakpoints": true
     }
   ]
 }

@@ -1,9 +1,9 @@
 import { storage } from "./storage";
 
 async function main() {
-  const [name, pin] = process.argv.slice(2);
-  if (!name || !pin) {
-    console.error("Usage: npm run seed:admin -- \"Full Name\" <4-5 digit PIN>");
+  const [name, loginId, pin] = process.argv.slice(2);
+  if (!name || !loginId || !pin) {
+    console.error('Usage: npm run seed:admin -- "Full Name" <employee id> <4-5 digit PIN>');
     process.exit(1);
   }
   if (!/^\d{4,5}$/.test(pin)) {
@@ -11,8 +11,8 @@ async function main() {
     process.exit(1);
   }
 
-  const employee = await storage.createEmployee({ name, role: "admin", active: true, pin });
-  console.log(`Created admin employee "${employee.name}" (id: ${employee.id})`);
+  const employee = await storage.createEmployee({ name, loginId, role: "admin", active: true, pin });
+  console.log(`Created admin "${employee.name}" with Employee ID ${employee.loginId}`);
   process.exit(0);
 }
 

@@ -14,7 +14,7 @@ in one step.
    - `ADMIN_PIN` - a 4-5 digit PIN for that login
    - `GOOGLE_SERVICE_ACCOUNT_EMAIL` / `GOOGLE_PRIVATE_KEY` - optional, see below (leave blank to skip)
 4. Review the monthly price shown on the Blueprint screen, then **Apply**.
-5. When the deploy finishes, open the service URL, tap **Employee Login**, pick your name, and enter your PIN.
+5. When the deploy finishes, open the service URL, tap **Employee Login**, and enter Employee ID `1` (or `ADMIN_LOGIN_ID` if you set it) and your PIN.
 6. Once you're in, you can delete `ADMIN_NAME` / `ADMIN_PIN` from the service's Environment tab. They only matter on a brand-new empty database.
 
 Every push to `main` redeploys automatically. Database tables are created or

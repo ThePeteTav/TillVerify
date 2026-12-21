@@ -4,6 +4,7 @@ import rateLimit from "express-rate-limit";
 import type { Express, RequestHandler } from "express";
 import { pool } from "./db";
 import { storage } from "./storage";
+import type { Employee } from "@shared/schema";
 
 declare module "express-session" {
   interface SessionData {
@@ -33,43 +34,56 @@ export function getSession() {
   });
 }
 
-// A 4-5 digit PIN has a small keyspace, so the login endpoint is rate
-// limited per-IP to make brute-forcing impractical.
-const loginLimiter = rateLimit({
+// A 4-5 digit PIN has a small keyspace, so guessing is throttled two ways:
+// per Employee ID (5 wrong PINs, then a 15 minute lockout) and per IP.
+const failedPerIdLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  limit: 20,
+  limit: 5,
+  skipSuccessfulRequests: true,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => `id:${String(req.body?.loginId ?? "none")}`,
+  message: { message: "Too many wrong PINs for this ID. Try again in 15 minutes." },
+});
+
+const perIpLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 40,
   standardHeaders: true,
   legacyHeaders: false,
   message: { message: "Too many login attempts. Please try again later." },
 });
 
+export async function describeUser(employee: Employee) {
+  const store = employee.storeId ? await storage.getStore(employee.storeId) : undefined;
+  return {
+    id: employee.id,
+    loginId: employee.loginId,
+    name: employee.name,
+    role: employee.role,
+    storeId: employee.storeId,
+    storeName: store?.name ?? null,
+  };
+}
+
 export function setupAuth(app: Express) {
   app.set("trust proxy", 1);
   app.use(getSession());
 
-  app.get("/api/auth/employees", async (_req, res) => {
+  app.post("/api/auth/login", perIpLimiter, failedPerIdLimiter, async (req, res) => {
     try {
-      const employees = await storage.getActiveEmployees();
-      res.json(employees.map(({ id, name }) => ({ id, name })));
-    } catch (error: any) {
-      res.status(500).json({ message: error.message });
-    }
-  });
-
-  app.post("/api/auth/login", loginLimiter, async (req, res) => {
-    try {
-      const { employeeId, pin } = req.body;
-      if (!employeeId || !pin) {
-        return res.status(400).json({ message: "Employee and PIN are required" });
+      const { loginId, pin } = req.body;
+      if (typeof loginId !== "string" || typeof pin !== "string" || !loginId || !pin) {
+        return res.status(400).json({ message: "Employee ID and PIN are required" });
       }
 
-      const employee = await storage.verifyPin(employeeId, pin);
+      const employee = await storage.verifyLogin(loginId.trim(), pin);
       if (!employee) {
-        return res.status(401).json({ message: "Incorrect PIN" });
+        return res.status(401).json({ message: "Incorrect ID or PIN" });
       }
 
       req.session.employeeId = employee.id;
-      res.json({ id: employee.id, name: employee.name, role: employee.role });
+      res.json(await describeUser(employee));
     } catch (error: any) {
       res.status(500).json({ message: error.message });
     }
@@ -90,7 +104,7 @@ export function setupAuth(app: Express) {
     if (!employee || !employee.active) {
       return res.status(401).json({ message: "Unauthorized" });
     }
-    res.json({ id: employee.id, name: employee.name, role: employee.role });
+    res.json(await describeUser(employee));
   });
 }
 

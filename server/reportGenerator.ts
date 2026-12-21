@@ -28,6 +28,10 @@ export function generateReconciliationPDF(reconciliation: Reconciliation, settin
   yPos += 5;
   doc.text(`Date: ${new Date(reconciliation.createdAt).toLocaleString()}`, pageWidth / 2, yPos, { align: 'center' });
   yPos += 5;
+  if (reconciliation.storeName) {
+    doc.text(`Store: ${reconciliation.storeName}`, pageWidth / 2, yPos, { align: 'center' });
+    yPos += 5;
+  }
   doc.text(`Employee: ${reconciliation.userName}`, pageWidth / 2, yPos, { align: 'center' });
   yPos += 5;
   doc.text(`Status: ${reconciliation.status.toUpperCase()}`, pageWidth / 2, yPos, { align: 'center' });
@@ -147,8 +151,8 @@ export function generateReconciliationPDF(reconciliation: Reconciliation, settin
   return Buffer.from(doc.output('arraybuffer'));
 }
 
-export function generateReconciliationExcel(reconciliations: Reconciliation[]): Buffer {
-  const data = reconciliations.map(r => {
+function toExcelRow(r: Reconciliation) {
+  {
     const actualCash = parseFloat(r.cashCount) - parseFloat(r.startingCash);
     const actualChecks = 
       (r.check1Amount ? parseFloat(r.check1Amount) : 0) +
@@ -159,6 +163,7 @@ export function generateReconciliationExcel(reconciliations: Reconciliation[]): 
     return {
       'ID': r.id,
       'Date': r.createdAt.toISOString(),
+      'Store': r.storeName || '',
       'Employee': r.userName,
       'Status': r.status,
       '': '',
@@ -210,12 +215,42 @@ export function generateReconciliationExcel(reconciliations: Reconciliation[]): 
       '     ': '',
       'Notes': r.notes || '',
     };
-  });
-  
-  const worksheet = XLSX.utils.json_to_sheet(data);
+  }
+}
+
+function safeSheetName(name: string, used: Set<string>): string {
+  let base = name.replace(/[\[\]:*?\/\\]/g, ' ').trim().slice(0, 31) || 'Store';
+  let candidate = base;
+  let n = 2;
+  while (used.has(candidate.toLowerCase())) {
+    const suffix = ` (${n++})`;
+    candidate = base.slice(0, 31 - suffix.length) + suffix;
+  }
+  used.add(candidate.toLowerCase());
+  return candidate;
+}
+
+/** One workbook, one sheet (tab) per store. Stores with no records still get a tab. */
+export function generateStoreWorkbook(
+  stores: { name: string; reconciliations: Reconciliation[] }[],
+): Buffer {
   const workbook = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(workbook, worksheet, 'Reconciliations');
-  
-  const buffer = XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' });
-  return buffer as Buffer;
+  const used = new Set<string>();
+
+  for (const store of stores) {
+    const rows = store.reconciliations
+      .slice()
+      .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
+      .map(toExcelRow);
+    const worksheet = rows.length
+      ? XLSX.utils.json_to_sheet(rows)
+      : XLSX.utils.aoa_to_sheet([['No reconciliations in this period']]);
+    XLSX.utils.book_append_sheet(workbook, worksheet, safeSheetName(store.name, used));
+  }
+
+  if (stores.length === 0) {
+    XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([['No stores']]), 'Empty');
+  }
+
+  return XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
 }

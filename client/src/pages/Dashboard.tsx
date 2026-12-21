@@ -14,7 +14,6 @@ import SalesEntryForm, { type SalesData } from "@/components/SalesEntryForm";
 import DenominationInput, { type DenominationCounts } from "@/components/DenominationInput";
 import CheckEntry, { type CheckData } from "@/components/CheckEntry";
 import ReconciliationResults from "@/components/ReconciliationResults";
-import SettingsDialog from "@/components/SettingsDialog";
 
 type Step = 'sales' | 'counting' | 'results';
 
@@ -30,8 +29,9 @@ export default function Dashboard() {
   const [reconciliationId, setReconciliationId] = useState<number | null>(null);
   const [isSubmitted, setIsSubmitted] = useState(false);
 
-  const { data: settings } = useQuery<{ startingCash: string; tolerance: string; requireManagerApproval: boolean }>({
-    queryKey: ['/api/settings'],
+  // Starting cash and tolerance come from this employee's store.
+  const { data: store, error: storeError } = useQuery<{ name: string; startingCash: string; tolerance: string }>({
+    queryKey: ['/api/my-store'],
   });
 
   const createReconciliationMutation = useMutation({
@@ -59,8 +59,15 @@ export default function Dashboard() {
   const queryClient = useQueryClient();
 
   const handleLogout = async () => {
-    await apiRequest('POST', '/api/auth/logout');
-    queryClient.invalidateQueries({ queryKey: ['/api/auth/user'] });
+    try {
+      await apiRequest('POST', '/api/auth/logout');
+    } catch {
+      // Even if the request fails, drop the local session view.
+    }
+    // Mark as logged out first (this switches the screen to the login page),
+    // then forget everything else cached for this person.
+    queryClient.setQueryData(['/api/auth/user'], null);
+    queryClient.removeQueries({ predicate: (q) => q.queryKey[0] !== '/api/auth/user' });
   };
 
   const handleSalesSubmit = () => {
@@ -112,14 +119,8 @@ export default function Dashboard() {
     });
   };
 
-  const handleGeneratePDF = () => {
-    if (reconciliationId) {
-      window.open(`/api/reconciliations/${reconciliationId}/pdf`, '_blank');
-    }
-  };
-
-  const handleExportExcel = () => {
-    window.open('/api/reconciliations/export/excel', '_blank');
+  const handlePrintReceipt = () => {
+    window.print();
   };
 
   const submitToGoogleSheetsMutation = useMutation({
@@ -131,7 +132,7 @@ export default function Dashboard() {
       setIsSubmitted(true);
       toast({
         title: "Success",
-        description: "Reconciliation submitted to Google Sheets successfully",
+        description: "Reconciliation submitted. You can now print the receipt.",
       });
     },
     onError: (error: Error) => {
@@ -203,7 +204,9 @@ export default function Dashboard() {
                 <p className="text-sm font-medium">
                   {(user as any)?.name || 'Employee'}
                 </p>
-                <p className="text-xs text-muted-foreground capitalize">{role || 'employee'}</p>
+                <p className="text-xs text-muted-foreground capitalize">
+                  {role || 'employee'}{(user as any)?.storeName ? ` · ${(user as any).storeName}` : ''}
+                </p>
               </div>
             </div>
 
@@ -216,7 +219,6 @@ export default function Dashboard() {
                   </Button>
                 </Link>
               )}
-              {isElevated && <SettingsDialog />}
               <Button variant="outline" onClick={handleLogout} data-testid="button-logout">
                 <LogOut className="h-4 w-4 mr-2" />
                 Logout
@@ -280,13 +282,20 @@ export default function Dashboard() {
 
       {/* Main Content */}
       <main className="container mx-auto px-4 py-8">
+        {storeError && (
+          <Alert variant="destructive" className="max-w-4xl mx-auto mb-6">
+            <AlertDescription>
+              Your account isn't assigned to a store yet, so you can't submit a reconciliation. Ask an admin to assign you one.
+            </AlertDescription>
+          </Alert>
+        )}
         {currentStep === 'sales' && (
           <div className="max-w-4xl mx-auto">
             <SalesEntryForm
               onSalesDataChange={setSalesData}
               onSubmit={handleSalesSubmit}
               isLoading={false}
-              startingCash={settings?.startingCash ? parseFloat(settings.startingCash) : 0}
+              startingCash={store?.startingCash ? parseFloat(store.startingCash) : 0}
             />
           </div>
         )}
@@ -372,7 +381,7 @@ export default function Dashboard() {
             {isSubmitted && (
               <Alert>
                 <AlertDescription>
-                  This reconciliation has been submitted to Google Sheets and cannot be edited. You can generate reports or start a new reconciliation.
+                  This reconciliation has been submitted and cannot be edited. Print the receipt to go with the deposit, or start a new reconciliation.
                 </AlertDescription>
               </Alert>
             )}
@@ -381,20 +390,23 @@ export default function Dashboard() {
               cashCount={cashCount}
               totalChecks={totalChecks}
               denominationCounts={denominationCounts}
+              checkData={checkData}
+              storeName={store?.name}
+              tolerance={store?.tolerance ? parseFloat(store.tolerance) : undefined}
+              employeeName={(user as any)?.name}
               reconciliationId={reconciliationId || undefined}
               isSubmitted={isSubmitted}
-              onGeneratePDF={handleGeneratePDF}
-              onExportExcel={handleExportExcel}
+              onPrintReceipt={handlePrintReceipt}
               onFinalSubmit={handleFinalSubmit}
-              isGeneratingReport={false}
               isSubmitting={submitToGoogleSheetsMutation.isPending}
             />
             
             <div className="flex justify-center mt-8">
               <Button 
-                onClick={resetReconciliation} 
-                variant="outline" 
+                onClick={resetReconciliation}
+                variant="outline"
                 size="lg"
+                disabled={!isSubmitted}
                 data-testid="button-new-reconciliation"
               >
                 Start New Reconciliation

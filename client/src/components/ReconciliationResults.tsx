@@ -3,8 +3,9 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { CheckCircle, XCircle, Download, FileText, AlertTriangle, Send } from "lucide-react";
+import { CheckCircle, XCircle, Printer, AlertTriangle, Send } from "lucide-react";
 import { type SalesData } from "./SalesEntryForm";
+import { type CheckData } from "./CheckEntry";
 import { type DenominationCounts } from "./DenominationInput";
 
 interface ReconciliationResultsProps {
@@ -12,12 +13,14 @@ interface ReconciliationResultsProps {
   cashCount: number;
   totalChecks: number;
   denominationCounts: DenominationCounts;
+  checkData?: CheckData | null;
+  employeeName?: string;
+  storeName?: string;
+  tolerance?: number;
   reconciliationId?: number;
   isSubmitted?: boolean;
-  onGeneratePDF: () => void;
-  onExportExcel: () => void;
+  onPrintReceipt: () => void;
   onFinalSubmit?: () => void;
-  isGeneratingReport?: boolean;
   isSubmitting?: boolean;
 }
 
@@ -26,20 +29,28 @@ export default function ReconciliationResults({
   cashCount, 
   totalChecks,
   denominationCounts,
+  checkData,
+  employeeName = "",
+  storeName = "",
+  tolerance = 5.0,
   reconciliationId,
   isSubmitted = false,
-  onGeneratePDF,
-  onExportExcel,
+  onPrintReceipt,
   onFinalSubmit,
-  isGeneratingReport,
   isSubmitting = false
 }: ReconciliationResultsProps) {
+  const checkLines = checkData
+    ? [
+        { number: checkData.check1Number, name: checkData.check1Name, amount: checkData.check1Amount },
+        { number: checkData.check2Number, name: checkData.check2Name, amount: checkData.check2Amount },
+        { number: checkData.check3Number, name: checkData.check3Name, amount: checkData.check3Amount },
+      ].filter((c) => c.amount > 0)
+    : [];
   const cashForDeposit = cashCount - salesData.startingCash;
   const expectedDeposit = salesData.cashSales + salesData.checkSales - salesData.cashOut;
   const actualDeposit = cashForDeposit + totalChecks;
   const difference = actualDeposit - expectedDeposit;
   const isMatching = Math.abs(difference) < 0.01; // Account for floating point precision
-  const tolerance = 5.00; // $5 tolerance - ideally from settings
   const isWithinTolerance = Math.abs(difference) <= tolerance;
 
   const getStatusIcon = () => {
@@ -168,40 +179,16 @@ export default function ReconciliationResults({
         </CardContent>
       </Card>
 
-      <div className="flex gap-4">
-        <Button 
-          onClick={onGeneratePDF} 
-          className="flex-1" 
-          size="lg"
-          disabled={isGeneratingReport}
-          data-testid="button-generate-pdf"
-        >
-          <FileText className="h-4 w-4 mr-2" />
-          {isGeneratingReport ? "Generating..." : "Generate PDF Report"}
-        </Button>
-        <Button 
-          onClick={onExportExcel}
-          variant="outline" 
-          className="flex-1" 
-          size="lg"
-          disabled={isGeneratingReport}
-          data-testid="button-export-excel"
-        >
-          <Download className="h-4 w-4 mr-2" />
-          Export to Excel
-        </Button>
-      </div>
-      
       {onFinalSubmit && reconciliationId && (
         <Card className="bg-primary/5 border-primary/20">
           <CardContent className="pt-6">
             <div className="space-y-4">
               <div className="space-y-2">
-                <h3 className="text-lg font-semibold">Final Submission</h3>
+                <h3 className="text-lg font-semibold">Final Submission (required)</h3>
                 <p className="text-sm text-muted-foreground">
-                  {isSubmitted 
-                    ? "This reconciliation has been submitted to Google Sheets and cannot be edited." 
-                    : "Click below to submit this reconciliation to Google Sheets. Once submitted, it cannot be edited."}
+                  {isSubmitted
+                    ? "This reconciliation has been submitted and cannot be edited. Print the receipt to go with the deposit."
+                    : "You must submit this reconciliation to finish. Once submitted, it cannot be edited."}
                 </p>
               </div>
               <Button
@@ -215,12 +202,12 @@ export default function ReconciliationResults({
                 {isSubmitted ? (
                   <>
                     <CheckCircle className="h-4 w-4 mr-2" />
-                    Submitted to Google Sheets
+                    Submitted
                   </>
                 ) : (
                   <>
                     <Send className="h-4 w-4 mr-2" />
-                    {isSubmitting ? "Submitting..." : "Submit to Google Sheets"}
+                    {isSubmitting ? "Submitting..." : "Submit Reconciliation"}
                   </>
                 )}
               </Button>
@@ -228,7 +215,47 @@ export default function ReconciliationResults({
           </CardContent>
         </Card>
       )}
-      
+
+      <Button
+        onClick={onPrintReceipt}
+        variant="outline"
+        className="w-full"
+        size="lg"
+        disabled={!isSubmitted}
+        data-testid="button-print-receipt"
+      >
+        <Printer className="h-4 w-4 mr-2" />
+        {isSubmitted ? "Print Receipt" : "Print Receipt (available after submitting)"}
+      </Button>
+
+      <div className="print-receipt hidden" data-testid="print-receipt">
+        <h1 style={{ fontSize: "20px", fontWeight: 700, textAlign: "center" }}>Deposit Receipt</h1>
+        <p style={{ textAlign: "center", fontSize: "12px" }}>
+          {new Date().toLocaleString()} &middot; Reconciliation #{reconciliationId}
+        </p>
+        {storeName && (
+          <p style={{ textAlign: "center", fontSize: "14px", fontWeight: 600 }}>{storeName}</p>
+        )}
+        <p style={{ fontSize: "14px", margin: "12px 0" }}>
+          Employee (digital signature): <strong>{employeeName}</strong>
+        </p>
+        <table style={{ width: "100%", fontSize: "14px", borderCollapse: "collapse" }}>
+          <tbody>
+            <tr><td>Cash for deposit</td><td style={{ textAlign: "right" }}>${cashForDeposit.toFixed(2)}</td></tr>
+            {checkLines.map((c, i) => (
+              <tr key={i}>
+                <td>Check #{c.number || "N/A"} {c.name ? `(${c.name})` : ""}</td>
+                <td style={{ textAlign: "right" }}>${c.amount.toFixed(2)}</td>
+              </tr>
+            ))}
+            <tr><td><strong>Total deposit</strong></td><td style={{ textAlign: "right" }}><strong>${actualDeposit.toFixed(2)}</strong></td></tr>
+            <tr><td>Expected deposit</td><td style={{ textAlign: "right" }}>${expectedDeposit.toFixed(2)}</td></tr>
+            <tr><td>Difference</td><td style={{ textAlign: "right" }}>{difference > 0 ? "+" : ""}${difference.toFixed(2)}</td></tr>
+          </tbody>
+        </table>
+        {salesData.notes && <p style={{ fontSize: "12px", marginTop: "12px" }}>Notes: {salesData.notes}</p>}
+      </div>
+
       {salesData.notes && (
         <Card>
           <CardHeader>
