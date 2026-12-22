@@ -68,6 +68,24 @@ export const employeeCompanies = pgTable("employee_companies", {
   companyId: integer("company_id").notNull(),
 }, (t) => [primaryKey({ columns: [t.employeeId, t.companyId] })]);
 
+// Where a company's notifications go (a Teams chat/channel or a Slack channel).
+// The webhook link is a secret (anyone holding it can post there), so it is stored encrypted.
+export const notificationDestinations = pgTable("notification_destinations", {
+  id: serial("id").primaryKey(),
+  companyId: integer("company_id").notNull(),
+  name: varchar("name").notNull(),
+  kind: text("kind").notNull(), // 'teams' | 'slack'
+  webhook: text("webhook").notNull(), // encrypted
+  webhookHint: varchar("webhook_hint").notNull(), // shown on screen instead of the link
+  events: jsonb("events").$type<string[]>().notNull(),
+  storeIds: jsonb("store_ids").$type<number[]>().notNull().default(sql`'[]'::jsonb`), // empty = all stores
+  includeAmounts: boolean("include_amounts").notNull().default(false),
+  enabled: boolean("enabled").notNull().default(true),
+  lastSentAt: timestamp("last_sent_at"),
+  lastError: text("last_error"),
+  createdAt: timestamp("created_at").defaultNow(),
+}, (t) => [index("notification_destinations_company_idx").on(t.companyId)]);
+
 // Which stores an employee or manager works at (many-to-many).
 export const employeeStores = pgTable("employee_stores", {
   employeeId: varchar("employee_id").notNull(),
@@ -227,6 +245,20 @@ export const companyBrandingSchema = z.object({
   primaryColor: hexColor.optional(),
 });
 
+export const NOTIFICATION_EVENTS = ['verify_needed', 'count_off', 'deposit_off', 'vendor_check'] as const;
+export type NotificationEvent = (typeof NOTIFICATION_EVENTS)[number];
+
+export const notificationSchema = z.object({
+  companyId: z.number().int().optional(), // platform owner must say which company
+  name: z.string().trim().min(1, "Give it a name").max(60),
+  kind: z.enum(['teams', 'slack']),
+  webhookUrl: z.string().trim().max(2000).optional(), // required when adding; blank keeps the current one
+  events: z.array(z.enum(NOTIFICATION_EVENTS)).min(1, "Pick at least one thing to be notified about"),
+  storeIds: z.array(z.number().int()).default([]),
+  includeAmounts: z.boolean().default(false),
+  enabled: z.boolean().default(true),
+});
+
 export const vendorCheckSchema = z.object({
   checkDate: z.string().min(1, "Vendor check date is required"),
   checkNumber: z.string().trim().min(1, "Vendor check number is required"),
@@ -261,6 +293,7 @@ export type Store = typeof stores.$inferSelect;
 export type StoreInput = z.infer<typeof storeSchema>;
 export type Employee = typeof employees.$inferSelect;
 export type PublicEmployee = Omit<Employee, 'pinHash' | 'totpSecret' | 'totpLastStep' | 'recoveryCodes'>;
+export type NotificationDestination = typeof notificationDestinations.$inferSelect;
 export type InsertEmployee = z.infer<typeof insertEmployeeSchema>;
 export type UpdateEmployee = z.infer<typeof updateEmployeeSchema>;
 export type VendorCheck = typeof vendorChecks.$inferSelect;

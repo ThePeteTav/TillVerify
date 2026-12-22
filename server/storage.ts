@@ -2,8 +2,9 @@ import { and, desc, eq, gte, inArray, isNull, lte, or, sql } from "drizzle-orm";
 import bcrypt from "bcryptjs";
 import { db } from "./db";
 import {
-  employees, employeeStores, employeeCompanies, reconciliations, stores, companies, vendorChecks,
+  employees, employeeStores, employeeCompanies, notificationDestinations, reconciliations, stores, companies, vendorChecks,
   type Employee,
+  type NotificationDestination,
   type PublicEmployee,
   type UpdateEmployee,
   type Reconciliation,
@@ -86,7 +87,36 @@ export class DatabaseStorage {
   }
 
   async deleteCompany(id: number): Promise<void> {
+    await db.delete(notificationDestinations).where(eq(notificationDestinations.companyId, id));
     await db.delete(companies).where(eq(companies.id, id));
+  }
+
+  // ---- Notifications ----
+
+  async getNotificationDestinations(companyId: number): Promise<NotificationDestination[]> {
+    return db.select().from(notificationDestinations).where(eq(notificationDestinations.companyId, companyId)).orderBy(notificationDestinations.id);
+  }
+
+  async getNotificationDestination(id: number): Promise<NotificationDestination | undefined> {
+    const [row] = await db.select().from(notificationDestinations).where(eq(notificationDestinations.id, id));
+    return row;
+  }
+
+  async createNotificationDestination(input: typeof notificationDestinations.$inferInsert): Promise<NotificationDestination> {
+    const [row] = await db.insert(notificationDestinations).values(input).returning();
+    return row;
+  }
+
+  async updateNotificationDestination(
+    id: number,
+    patch: Partial<typeof notificationDestinations.$inferInsert>,
+  ): Promise<NotificationDestination | undefined> {
+    const [row] = await db.update(notificationDestinations).set(patch).where(eq(notificationDestinations.id, id)).returning();
+    return row;
+  }
+
+  async deleteNotificationDestination(id: number): Promise<void> {
+    await db.delete(notificationDestinations).where(eq(notificationDestinations.id, id));
   }
 
   // ---- Stores ----

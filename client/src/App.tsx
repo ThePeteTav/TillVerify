@@ -15,6 +15,7 @@ import NotFound from "@/pages/not-found";
 import AdminPanel from "@/components/AdminPanel";
 import ChangeCredentialDialog from "@/components/ChangeCredentialDialog";
 import CompanySwitcher from "@/components/CompanySwitcher";
+import ReviewLink from "@/components/ReviewLink";
 
 function AdminRoute() {
   const { user } = useAuth();
@@ -75,6 +76,7 @@ function Router() {
       <Switch>
         <Route path="/" component={Landing} />
         <Route path="/c/:slug">{(params) => <CompanyLogin slug={params.slug} />}</Route>
+        <Route path="/c/:slug/review">{(params) => <CompanyLogin slug={params.slug} />}</Route>
         <Route component={NotFound} />
       </Switch>
     );
@@ -86,6 +88,7 @@ function Router() {
       {/* The platform owner works in the admin area; there's no register for them to count. */}
       <Route path="/">{isOwner ? <Redirect to="/admin" /> : <Dashboard />}</Route>
       <Route path="/admin" component={AdminRoute} />
+      <Route path="/c/:slug/review">{(params) => <ReviewLink slug={params.slug} />}</Route>
       {/* Someone already signed in to this company goes straight home. The owner (or anyone
           signed in elsewhere) still sees the company's login page, so "Open login page" works. */}
       <Route path="/c/:slug">

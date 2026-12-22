@@ -11,13 +11,16 @@ import {
   companyBrandingSchema,
   vendorCheckSchema,
   verifySchema,
+  notificationSchema,
   type Employee,
+  type NotificationDestination,
   type ReconciliationWithVendorChecks,
   credentialProblem,
 } from "@shared/schema";
 import { setupAuth, isAuthenticated, requireRole, publicCompany } from "./auth";
 import { generateReconciliationPDF, generateStoreWorkbook } from "./reportGenerator";
 import { submitToGoogleSheets } from "./googleSheets";
+import { webhookProblem, sealWebhook, sendTest, notifyCloseSubmitted, notifyDepositOff, inBackground } from "./notifications";
 
 const PLATFORM = ["admin"]; // the platform owner (you)
 const COMPANY_LEVEL = ["admin", "company_admin"];
@@ -591,6 +594,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (reconciliation.isSubmitted) return res.status(400).json({ error: "This reconciliation has already been submitted" });
 
       await storage.markReconciliationAsSubmitted(id);
+      inBackground(notifyCloseSubmitted(id));
 
       const store = reconciliation.storeId ? await storage.getStore(reconciliation.storeId) : undefined;
       if (store?.googleSheetId) {
@@ -641,9 +645,92 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(400).json({ error: "Add a note about what you think happened.", code: "NOTE_REQUIRED" });
       }
       await storage.saveVerification(rec.id, { ...who, status: "confirmed_off", count1: body.count1, count2: body.count2, note: body.note.trim() });
+      inBackground(notifyDepositOff(rec.id, expected, body.count2, emp.name, body.note.trim()));
       res.json({ result: "confirmed_off", expected, difference: cents(body.count2 - expected) });
     } catch (error: any) {
       res.status(400).json({ error: errorMessage(error) });
+    }
+  });
+
+  // --- Notifications (platform owner and company admins; managers don't set these up) ---
+
+  // Never send the secret link back to the browser.
+  const publicDestination = ({ webhook, ...rest }: NotificationDestination) => rest;
+
+  async function loadDestination(actor: Employee, id: string) {
+    const dest = await storage.getNotificationDestination(parseInt(id) || 0);
+    if (!dest || (actor.role !== "admin" && dest.companyId !== actor.companyId)) return undefined;
+    return dest;
+  }
+
+  async function storesProblem(companyId: number, storeIds: number[]): Promise<string | null> {
+    const valid = new Set((await storage.getStores({ companyId })).map((s) => s.id));
+    return storeIds.every((id) => valid.has(id)) ? null : "One of those stores doesn't belong to this company.";
+  }
+
+  app.get("/api/notifications", isAuthenticated, requireRole(COMPANY_LEVEL), async (req: any, res) => {
+    try {
+      const companyId = companyScope(req.employee, req.query.companyId);
+      if (companyId === undefined) return res.status(400).json({ error: "Pick a company." });
+      res.json((await storage.getNotificationDestinations(companyId)).map(publicDestination));
+    } catch (error: any) {
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  app.post("/api/notifications", isAuthenticated, requireRole(COMPANY_LEVEL), async (req: any, res) => {
+    try {
+      const actor: Employee = req.employee;
+      const { webhookUrl, companyId: requested, ...body } = notificationSchema.parse(req.body);
+      const companyId = actor.role === "admin" ? requested : actor.companyId;
+      if (!companyId || !(await storage.getCompany(companyId))) return res.status(400).json({ error: "Pick a company." });
+      if (!webhookUrl) return res.status(400).json({ error: "Paste the webhook link." });
+      const problem = webhookProblem(body.kind, webhookUrl) ?? (await storesProblem(companyId, body.storeIds));
+      if (problem) return res.status(400).json({ error: problem });
+      if ((await storage.getNotificationDestinations(companyId)).length >= 20) {
+        return res.status(400).json({ error: "That's the most destinations a company can have." });
+      }
+      res.status(201).json(publicDestination(await storage.createNotificationDestination({ ...body, companyId, ...sealWebhook(webhookUrl) })));
+    } catch (error: any) {
+      res.status(400).json({ error: errorMessage(error) });
+    }
+  });
+
+  app.put("/api/notifications/:id", isAuthenticated, requireRole(COMPANY_LEVEL), async (req: any, res) => {
+    try {
+      const dest = await loadDestination(req.employee, req.params.id);
+      if (!dest) return res.status(404).json({ error: "Not found" });
+      const { webhookUrl, companyId: _ignored, ...body } = notificationSchema.parse(req.body);
+      if (body.kind !== dest.kind && !webhookUrl) return res.status(400).json({ error: "Paste the new webhook link." });
+      const problem = (webhookUrl ? webhookProblem(body.kind, webhookUrl) : null) ?? (await storesProblem(dest.companyId, body.storeIds));
+      if (problem) return res.status(400).json({ error: problem });
+      const patch = { ...body, ...(webhookUrl ? { ...sealWebhook(webhookUrl), lastError: null } : {}) };
+      res.json(publicDestination((await storage.updateNotificationDestination(dest.id, patch))!));
+    } catch (error: any) {
+      res.status(400).json({ error: errorMessage(error) });
+    }
+  });
+
+  app.delete("/api/notifications/:id", isAuthenticated, requireRole(COMPANY_LEVEL), async (req: any, res) => {
+    try {
+      const dest = await loadDestination(req.employee, req.params.id);
+      if (!dest) return res.status(404).json({ error: "Not found" });
+      await storage.deleteNotificationDestination(dest.id);
+      res.status(204).end();
+    } catch (error: any) {
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  app.post("/api/notifications/:id/test", isAuthenticated, requireRole(COMPANY_LEVEL), async (req: any, res) => {
+    try {
+      const dest = await loadDestination(req.employee, req.params.id);
+      if (!dest) return res.status(404).json({ error: "Not found" });
+      const problem = await sendTest(dest);
+      if (problem) return res.status(400).json({ error: problem });
+      res.json({ ok: true });
+    } catch (error: any) {
+      res.status(500).json({ error: error.message });
     }
   });
 

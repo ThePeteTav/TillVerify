@@ -16,6 +16,7 @@ import EmployeesTab from "./admin/EmployeesTab";
 import StoresTab from "./admin/StoresTab";
 import ReportsTab from "./admin/ReportsTab";
 import CompanyTab from "./admin/CompanyTab";
+import NotificationsTab from "./admin/NotificationsTab";
 import ReviewTab, { reviewKey } from "./admin/ReviewTab";
 import LoginLinkButtons from "./admin/LoginLinkButtons";
 import { type Company, cleanError, loginLink } from "./admin/shared";
@@ -142,7 +143,7 @@ function CompanyPicker({ onPick }: { onPick: (c: Company) => void }) {
   );
 }
 
-function CompanyWorkspace({ company, backToList }: { company: Company; backToList?: () => void }) {
+function CompanyWorkspace({ company, backToList, startOnReview }: { company: Company; backToList?: () => void; startOnReview?: boolean }) {
   const { user } = useAuth();
   const role = user?.role;
   const isOwner = role === "admin";
@@ -158,7 +159,7 @@ function CompanyWorkspace({ company, backToList }: { company: Company; backToLis
   }, [isOwner, company.primaryColor]);
 
   const { data: pending = [] } = useQuery<unknown[]>({ queryKey: [reviewKey(companyId)] });
-  const [tab, setTab] = useState(isOwner ? "employees" : "review");
+  const [tab, setTab] = useState(isOwner && !startOnReview ? "employees" : "review");
 
   return (
     <div className="space-y-6">
@@ -187,12 +188,14 @@ function CompanyWorkspace({ company, backToList }: { company: Company; backToLis
           <TabsTrigger value="employees" data-testid="tab-employees">Employees</TabsTrigger>
           <TabsTrigger value="stores" data-testid="tab-stores">Stores</TabsTrigger>
           <TabsTrigger value="reports" data-testid="tab-reports">Reports</TabsTrigger>
+          {canSeeCompanyTab && <TabsTrigger value="notifications" data-testid="tab-notifications">Notifications</TabsTrigger>}
           {canSeeCompanyTab && <TabsTrigger value="company" data-testid="tab-company">Company</TabsTrigger>}
         </TabsList>
         <TabsContent value="review"><ReviewTab companyId={companyId} /></TabsContent>
         <TabsContent value="employees"><EmployeesTab companyId={companyId} /></TabsContent>
         <TabsContent value="stores"><StoresTab companyId={companyId} /></TabsContent>
         <TabsContent value="reports"><ReportsTab companyId={companyId} companyName={isOwner ? company.name : undefined} /></TabsContent>
+        {canSeeCompanyTab && <TabsContent value="notifications"><NotificationsTab companyId={companyId} /></TabsContent>}
         {canSeeCompanyTab && <TabsContent value="company"><CompanyTab company={company} /></TabsContent>}
       </Tabs>
     </div>
@@ -203,14 +206,16 @@ export default function AdminPanel() {
   const { user } = useAuth();
   const isOwner = user?.role === "admin";
   const [pickedId, setPickedId] = useState<number | null>(null);
+  // Set when arriving from a "Verify this deposit" link: open that company's Morning Review.
+  const [linkSlug, setLinkSlug] = useState(() => new URLSearchParams(window.location.search).get("review"));
 
   const { data: companies = [], isLoading } = useQuery<Company[]>({ queryKey: ["/api/companies"] });
 
   if (isOwner) {
-    const picked = companies.find((c) => c.id === pickedId);
+    const picked = companies.find((c) => (pickedId !== null ? c.id === pickedId : c.slug === linkSlug));
     return picked
-      ? <CompanyWorkspace company={picked} backToList={() => setPickedId(null)} />
-      : <CompanyPicker onPick={(c) => setPickedId(c.id)} />;
+      ? <CompanyWorkspace key={picked.id} company={picked} startOnReview={picked.slug === linkSlug} backToList={() => { setPickedId(null); setLinkSlug(null); }} />
+      : <CompanyPicker onPick={(c) => { setLinkSlug(null); setPickedId(c.id); }} />;
   }
 
   if (isLoading) return <p className="text-muted-foreground">Loading...</p>;
