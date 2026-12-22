@@ -1,8 +1,8 @@
-import { and, desc, eq, gte, inArray, isNull, lte, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNull, lte, or, sql } from "drizzle-orm";
 import bcrypt from "bcryptjs";
 import { db } from "./db";
 import {
-  employees, employeeStores, reconciliations, stores, companies, vendorChecks,
+  employees, employeeStores, employeeCompanies, reconciliations, stores, companies, vendorChecks,
   type Employee,
   type PublicEmployee,
   type UpdateEmployee,
@@ -16,7 +16,7 @@ import {
 } from "@shared/schema";
 
 export type StoreRef = { id: number; name: string };
-export type EmployeeView = PublicEmployee & { companyName: string | null; stores: StoreRef[] };
+export type EmployeeView = PublicEmployee & { companyName: string | null; stores: StoreRef[]; extraCompanyIds: number[] };
 export type StoreWithCompany = Store & { companyName: string | null };
 
 export interface NewEmployee {
@@ -25,6 +25,7 @@ export interface NewEmployee {
   name: string;
   role: string;
   storeIds?: number[];
+  extraCompanyIds?: number[];
   active?: boolean;
   pin: string;
 }
@@ -80,7 +81,8 @@ export class DatabaseStorage {
   async companyHasData(id: number): Promise<boolean> {
     const [s] = await db.select({ n: sql<number>`count(*)::int` }).from(stores).where(eq(stores.companyId, id));
     const [e] = await db.select({ n: sql<number>`count(*)::int` }).from(employees).where(eq(employees.companyId, id));
-    return s.n > 0 || e.n > 0;
+    const [v] = await db.select({ n: sql<number>`count(*)::int` }).from(employeeCompanies).where(eq(employeeCompanies.companyId, id));
+    return s.n > 0 || e.n > 0 || v.n > 0;
   }
 
   async deleteCompany(id: number): Promise<void> {
@@ -151,6 +153,33 @@ export class DatabaseStorage {
     return rows.map((r) => r.id);
   }
 
+  /** Extra companies (besides their own) a Company Admin has been assigned to. */
+  async getExtraCompanyIds(employeeId: string): Promise<number[]> {
+    const rows = await db.select({ id: employeeCompanies.companyId }).from(employeeCompanies).where(eq(employeeCompanies.employeeId, employeeId));
+    return rows.map((r) => r.id);
+  }
+
+  /** Every company this person may work in: their own, plus assigned extras for a Company Admin. */
+  async getAccessibleCompanyIds(employee: Employee): Promise<number[]> {
+    if (!employee.companyId) return [];
+    if (employee.role !== "company_admin") return [employee.companyId];
+    return [employee.companyId, ...(await this.getExtraCompanyIds(employee.id))];
+  }
+
+  /**
+   * An Employee ID has to be unique inside a company, counting both the people who belong to it
+   * and Company Admins from elsewhere who were assigned to it. True if another person already uses it.
+   */
+  async loginIdTakenIn(companyId: number, loginId: string, exceptEmployeeId?: string): Promise<boolean> {
+    const home = await db.select({ id: employees.id }).from(employees).where(and(eq(employees.companyId, companyId), eq(employees.loginId, loginId)));
+    const visiting = await db
+      .select({ id: employees.id })
+      .from(employeeCompanies)
+      .innerJoin(employees, eq(employees.id, employeeCompanies.employeeId))
+      .where(and(eq(employeeCompanies.companyId, companyId), eq(employees.loginId, loginId)));
+    return [...home, ...visiting].some((r) => r.id !== exceptEmployeeId);
+  }
+
   /** Stores this person can reconcile for / see: all company stores for a company admin, assigned ones otherwise. */
   async getStoresForEmployee(employee: Employee): Promise<Store[]> {
     if (employee.role === "admin" || !employee.companyId) return [];
@@ -167,10 +196,15 @@ export class DatabaseStorage {
       .innerJoin(stores, eq(employeeStores.storeId, stores.id))
       .where(inArray(employeeStores.employeeId, rows.map((r) => r.employee.id)))
       .orderBy(stores.name);
+    const extras = await db
+      .select()
+      .from(employeeCompanies)
+      .where(inArray(employeeCompanies.employeeId, rows.map((r) => r.employee.id)));
     return rows.map((r) => ({
       ...toPublic(r.employee),
       companyName: r.companyName,
       stores: links.filter((l) => l.employeeId === r.employee.id).map((l) => ({ id: l.id, name: l.name })),
+      extraCompanyIds: extras.filter((x) => x.employeeId === r.employee.id).map((x) => x.companyId),
     }));
   }
 
@@ -222,6 +256,9 @@ export class DatabaseStorage {
       if (input.storeIds?.length) {
         await tx.insert(employeeStores).values(input.storeIds.map((storeId) => ({ employeeId: created.id, storeId })));
       }
+      if (input.extraCompanyIds?.length) {
+        await tx.insert(employeeCompanies).values(input.extraCompanyIds.map((companyId) => ({ employeeId: created.id, companyId })));
+      }
       return created.id;
     });
     return (await this.getEmployeeView(id))!;
@@ -245,6 +282,14 @@ export class DatabaseStorage {
           await tx.insert(employeeStores).values(updates.storeIds.map((storeId) => ({ employeeId: id, storeId })));
         }
       }
+      // Only Company Admins can work in several companies; anyone else loses the extras.
+      const extras = updated.role === "company_admin" ? updates.extraCompanyIds : [];
+      if (extras !== undefined) {
+        await tx.delete(employeeCompanies).where(eq(employeeCompanies.employeeId, id));
+        if (extras.length) {
+          await tx.insert(employeeCompanies).values(extras.map((companyId) => ({ employeeId: id, companyId })));
+        }
+      }
       return true;
     });
     return found ? this.getEmployeeView(id) : undefined;
@@ -253,16 +298,27 @@ export class DatabaseStorage {
   async deleteEmployee(id: string): Promise<void> {
     await db.transaction(async (tx) => {
       await tx.delete(employeeStores).where(eq(employeeStores.employeeId, id));
+      await tx.delete(employeeCompanies).where(eq(employeeCompanies.employeeId, id));
       await tx.delete(employees).where(eq(employees.id, id));
     });
   }
 
-  /** companyId null = the platform owner's own login on the main page. */
+  /**
+   * companyId null = the platform owner's own login on the main page. Otherwise a person belongs to that
+   * company, or is a Company Admin who was assigned to it.
+   */
   async verifyLogin(companyId: number | null, loginId: string, pin: string): Promise<Employee | undefined> {
-    const [employee] = await db
-      .select()
-      .from(employees)
-      .where(and(eq(employees.loginId, loginId), companyId === null ? isNull(employees.companyId) : eq(employees.companyId, companyId)));
+    const inCompany =
+      companyId === null
+        ? isNull(employees.companyId)
+        : or(
+            eq(employees.companyId, companyId),
+            and(
+              eq(employees.role, "company_admin"),
+              inArray(employees.id, db.select({ id: employeeCompanies.employeeId }).from(employeeCompanies).where(eq(employeeCompanies.companyId, companyId))),
+            ),
+          );
+    const [employee] = await db.select().from(employees).where(and(eq(employees.loginId, loginId), inCompany));
     if (!employee || !employee.active) return undefined;
     const matches = await bcrypt.compare(pin, employee.pinHash);
     return matches ? employee : undefined;

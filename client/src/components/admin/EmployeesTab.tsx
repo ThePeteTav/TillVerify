@@ -13,9 +13,9 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Pencil, Plus, Trash2 } from "lucide-react";
-import { type EmployeeRow, type StoreRow, ROLE_LABELS, cleanError, withCompany } from "./shared";
+import { type Company, type EmployeeRow, type StoreRow, ROLE_LABELS, cleanError, withCompany } from "./shared";
 
-const EMPTY = { loginId: "", name: "", role: "employee" as Role, storeIds: [] as number[], pin: "", active: true };
+const EMPTY = { loginId: "", name: "", role: "employee" as Role, storeIds: [] as number[], extraCompanyIds: [] as number[], pin: "", active: true };
 
 export default function EmployeesTab({ companyId }: { companyId: number | null }) {
   const { user } = useAuth();
@@ -28,6 +28,9 @@ export default function EmployeesTab({ companyId }: { companyId: number | null }
   const { data: employees = [], isLoading } = useQuery<EmployeeRow[]>({ queryKey: [employeesKey] });
   const { data: stores = [] } = useQuery<StoreRow[]>({ queryKey: [withCompany("/api/stores", companyId)] });
 
+  const isOwner = user?.role === "admin";
+  // Only the platform owner can send a Company Admin into other companies, so only they need the list.
+  const { data: allCompanies = [] } = useQuery<Company[]>({ queryKey: ["/api/companies"], enabled: isOwner });
   const isManager = user?.role === "manager";
   // Managers can only add regular employees; company admins and the owner can add any role.
   const roleChoices: Role[] = isManager ? ["employee"] : ["employee", "manager", "company_admin"];
@@ -42,7 +45,10 @@ export default function EmployeesTab({ companyId }: { companyId: number | null }
 
   const startEdit = (e: EmployeeRow) => {
     setEditing(e);
-    setForm({ loginId: e.loginId, name: e.name, role: e.role, storeIds: e.stores.map((s) => s.id), pin: "", active: e.active });
+    setForm({
+      loginId: e.loginId, name: e.name, role: e.role, storeIds: e.stores.map((s) => s.id),
+      extraCompanyIds: e.extraCompanyIds ?? [], pin: "", active: e.active,
+    });
     setOpen(true);
   };
 
@@ -56,6 +62,7 @@ export default function EmployeesTab({ companyId }: { companyId: number | null }
         active: form.active,
       };
       if (form.pin) body.pin = form.pin;
+      if (isOwner) body.extraCompanyIds = form.role === "company_admin" ? form.extraCompanyIds : [];
       if (editing) return (await apiRequest("PUT", `/api/employees/${editing.id}`, body)).json();
       if (companyId) body.companyId = companyId;
       return (await apiRequest("POST", "/api/employees", body)).json();
@@ -89,6 +96,11 @@ export default function EmployeesTab({ companyId }: { companyId: number | null }
 
   const toggleStore = (id: number, on: boolean) =>
     setForm((f) => ({ ...f, storeIds: on ? [...f.storeIds, id] : f.storeIds.filter((s) => s !== id) }));
+
+  const toggleCompany = (id: number, on: boolean) =>
+    setForm((f) => ({ ...f, extraCompanyIds: on ? [...f.extraCompanyIds, id] : f.extraCompanyIds.filter((c) => c !== id) }));
+  // The company this person belongs to; they can be given others, never their own twice.
+  const homeCompanyId = editing ? editing.companyId : companyId;
 
   const editingSelf = editing?.id === user?.id;
   const editingOwner = editing?.role === "admin";
@@ -136,7 +148,10 @@ export default function EmployeesTab({ companyId }: { companyId: number | null }
                   <TableCell><Badge variant="secondary">{ROLE_LABELS[e.role]}</Badge></TableCell>
                   <TableCell>
                     {e.role === "company_admin" || e.role === "admin"
-                      ? <span className="text-muted-foreground">{e.role === "admin" ? "—" : "All stores"}</span>
+                      ? <span className="text-muted-foreground">
+                          {e.role === "admin" ? "—" : "All stores"}
+                          {(e.extraCompanyIds?.length ?? 0) > 0 && ` · also in ${e.extraCompanyIds.length} other ${e.extraCompanyIds.length === 1 ? "company" : "companies"}`}
+                        </span>
                       : e.stores.map((s) => s.name).join(", ") || <span className="text-destructive">None</span>}
                   </TableCell>
                   <TableCell>{e.active ? "Active" : <span className="text-muted-foreground">Inactive</span>}</TableCell>
@@ -238,6 +253,27 @@ export default function EmployeesTab({ companyId }: { companyId: number | null }
                         data-testid={`checkbox-store-${s.id}`}
                       />
                       <span>{s.name}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+            )}
+            {isOwner && form.role === "company_admin" && !editingOwner && allCompanies.filter((c) => c.id !== homeCompanyId).length > 0 && (
+              <div className="space-y-2">
+                <Label>Also works in these companies</Label>
+                <p className="text-xs text-muted-foreground">
+                  They sign in with the same ID and PIN/password on each company's login page, and can switch between them.
+                  The ID must not already be used by someone in those companies.
+                </p>
+                <div className="border rounded-md divide-y max-h-40 overflow-y-auto">
+                  {allCompanies.filter((c) => c.id !== homeCompanyId).map((c) => (
+                    <label key={c.id} className="flex items-center gap-3 p-2 cursor-pointer">
+                      <Checkbox
+                        checked={form.extraCompanyIds.includes(c.id)}
+                        onCheckedChange={(v) => toggleCompany(c.id, v === true)}
+                        data-testid={`checkbox-company-${c.slug}`}
+                      />
+                      <span>{c.name}</span>
                     </label>
                   ))}
                 </div>

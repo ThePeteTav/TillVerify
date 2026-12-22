@@ -29,6 +29,13 @@
       "when": 1797891017394,
       "tag": "0003_two_step_login",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1797897588738,
+      "tag": "0004_admins_in_several_companies",
+      "breakpoints": true
     }
   ]
 }

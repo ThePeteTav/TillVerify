@@ -10,8 +10,10 @@ import { newEnrollment, checkCode, encryptSecret, decryptSecret, newRecoveryCode
 declare module "express-session" {
   interface SessionData {
     employeeId?: string;
+    // The company a Company Admin is currently working in (they may be assigned to several).
+    activeCompanyId?: number;
     // Password was right, waiting for the authenticator code.
-    pending2fa?: { employeeId: string; expires: number };
+    pending2fa?: { employeeId: string; expires: number; companyId: number | null };
     // A new authenticator secret being set up (encrypted), not yet confirmed.
     pendingTotpSecret?: string;
   }
@@ -85,9 +87,21 @@ export function publicCompany(company: { id: number; name: string; slug: string;
   return { id: company.id, name: company.name, slug: company.slug, logo: company.logo, primaryColor: company.primaryColor };
 }
 
-export async function describeUser(employee: Employee) {
+// A Company Admin assigned to several companies works in one at a time. This returns them as if they
+// belonged to the company they picked, so everything downstream (stores, reports, employees) is scoped to it.
+// The choice is checked on every request, so taking an assignment away takes effect immediately.
+async function withActiveCompany(employee: Employee, activeId?: number): Promise<Employee> {
+  if (employee.role !== "company_admin" || !activeId || activeId === employee.companyId) return employee;
+  const allowed = await storage.getExtraCompanyIds(employee.id);
+  return allowed.includes(activeId) ? { ...employee, companyId: activeId } : employee;
+}
+
+export async function describeUser(rawEmployee: Employee, activeId?: number) {
+  const employee = await withActiveCompany(rawEmployee, activeId);
   const company = employee.companyId ? await storage.getCompany(employee.companyId) : undefined;
   const userStores = await storage.getStoresForEmployee(employee);
+  // Only shown when there is more than one, so the company switcher appears just for people who need it.
+  const accessible = rawEmployee.role === "company_admin" ? await storage.getCompanies(await storage.getAccessibleCompanyIds(rawEmployee)) : [];
   return {
     id: employee.id,
     loginId: employee.loginId,
@@ -96,16 +110,18 @@ export async function describeUser(employee: Employee) {
     twoFactorEnabled: employee.totpEnabled,
     companyId: employee.companyId,
     company: company ? publicCompany(company) : null,
+    companies: accessible.length > 1 ? accessible.map(publicCompany) : [],
     stores: userStores.map((s) => ({ id: s.id, name: s.name })),
   };
 }
 
 // A fresh session id at login, so an id from before login can never be reused.
-function startSession(req: any, employeeId: string): Promise<void> {
+function startSession(req: any, employeeId: string, activeCompanyId?: number | null): Promise<void> {
   return new Promise((resolve, reject) => {
     req.session.regenerate((err: unknown) => {
       if (err) return reject(err);
       req.session.employeeId = employeeId;
+      if (activeCompanyId) req.session.activeCompanyId = activeCompanyId;
       req.session.save((saveErr: unknown) => (saveErr ? reject(saveErr) : resolve()));
     });
   });
@@ -141,12 +157,13 @@ export function setupAuth(app: Express) {
       // Two-step login: the password was right, now they also need the code from their phone.
       if (employee.totpEnabled) {
         req.session.employeeId = undefined;
-        req.session.pending2fa = { employeeId: employee.id, expires: Date.now() + 5 * 60 * 1000 };
+        req.session.pending2fa = { employeeId: employee.id, expires: Date.now() + 5 * 60 * 1000, companyId };
         return res.json({ twoFactorRequired: true });
       }
 
-      await startSession(req, employee.id);
-      res.json(await describeUser(employee));
+      // Signing in at a company's own page opens that company.
+      await startSession(req, employee.id, companyId);
+      res.json(await describeUser(employee, companyId ?? undefined));
     } catch (error: any) {
       res.status(500).json({ message: error.message });
     }
@@ -168,8 +185,8 @@ export function setupAuth(app: Express) {
       if (!(await verifySecondStep(employee, code))) {
         return res.status(401).json({ message: "Incorrect code" });
       }
-      await startSession(req, employee.id);
-      res.json(await describeUser(employee));
+      await startSession(req, employee.id, pending.companyId);
+      res.json(await describeUser(employee, pending.companyId ?? undefined));
     } catch (error: any) {
       res.status(500).json({ message: error.message });
     }
@@ -289,7 +306,26 @@ export function setupAuth(app: Express) {
     if (!employee || !employee.active) {
       return res.status(401).json({ message: "Unauthorized" });
     }
-    res.json(await describeUser(employee));
+    res.json(await describeUser(employee, req.session.activeCompanyId));
+  });
+
+  // A Company Admin assigned to several companies switches between them without signing in again.
+  app.post("/api/auth/switch-company", async (req, res) => {
+    try {
+      const employee = req.session.employeeId ? await storage.getEmployee(req.session.employeeId) : undefined;
+      if (!employee || !employee.active) return res.status(401).json({ message: "Unauthorized" });
+      const companyId = Number(req.body?.companyId);
+      if (!Number.isInteger(companyId) || !(await storage.getAccessibleCompanyIds(employee)).includes(companyId)) {
+        return res.status(403).json({ message: "You don't have access to that company." });
+      }
+      req.session.activeCompanyId = companyId;
+      req.session.save(async (err) => {
+        if (err) return res.status(500).json({ message: "Could not switch company" });
+        res.json(await describeUser(employee, companyId));
+      });
+    } catch (error: any) {
+      res.status(500).json({ message: error.message });
+    }
   });
 }
 
@@ -301,7 +337,7 @@ export const isAuthenticated: RequestHandler = async (req: any, res, next) => {
   if (!employee || !employee.active) {
     return res.status(401).json({ message: "Unauthorized" });
   }
-  req.employee = employee;
+  req.employee = await withActiveCompany(employee, req.session.activeCompanyId);
   next();
 };
 

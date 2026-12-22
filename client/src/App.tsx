@@ -14,6 +14,7 @@ import Dashboard from "@/pages/Dashboard";
 import NotFound from "@/pages/not-found";
 import AdminPanel from "@/components/AdminPanel";
 import ChangeCredentialDialog from "@/components/ChangeCredentialDialog";
+import CompanySwitcher from "@/components/CompanySwitcher";
 
 function AdminRoute() {
   const { user } = useAuth();
@@ -39,6 +40,7 @@ function AdminRoute() {
                 Back to Reconciliation
               </Link>
             )}
+            <CompanySwitcher />
             <ChangeCredentialDialog />
             <Button variant="outline" onClick={logout} data-testid="button-logout">
               <LogOut className="h-4 w-4 mr-2" />
@@ -84,7 +86,17 @@ function Router() {
       {/* The platform owner works in the admin area; there's no register for them to count. */}
       <Route path="/">{isOwner ? <Redirect to="/admin" /> : <Dashboard />}</Route>
       <Route path="/admin" component={AdminRoute} />
-      <Route path="/c/:slug">{() => <Redirect to="/" />}</Route>
+      {/* Someone already signed in to this company goes straight home. The owner (or anyone
+          signed in elsewhere) still sees the company's login page, so "Open login page" works. */}
+      <Route path="/c/:slug">
+        {(params) =>
+          user?.company?.slug === params.slug ? (
+            <Redirect to="/" />
+          ) : (
+            <CompanyLogin slug={params.slug} signedInAs={user?.name} />
+          )
+        }
+      </Route>
       <Route component={NotFound} />
     </Switch>
   );

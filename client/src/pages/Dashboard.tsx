@@ -37,6 +37,7 @@ import VendorChecksEntry, {
 } from "@/components/VendorChecksEntry";
 import ReconciliationResults from "@/components/ReconciliationResults";
 import ChangeCredentialDialog from "@/components/ChangeCredentialDialog";
+import CompanySwitcher from "@/components/CompanySwitcher";
 
 type Step = 'sales' | 'counting' | 'results';
 
@@ -253,6 +254,7 @@ export default function Dashboard() {
                   </Button>
                 </Link>
               ) : null}
+              <CompanySwitcher />
               <ChangeCredentialDialog />
               <Button variant="outline" onClick={logout} data-testid="button-logout">
                 <LogOut className="h-4 w-4 mr-2" />

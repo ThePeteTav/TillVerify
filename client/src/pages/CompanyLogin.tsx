@@ -8,7 +8,7 @@ import NotFound from "@/pages/not-found";
 import type { CompanyBrand } from "@/hooks/useAuth";
 
 // Each company's own login page (bookmarkable): their logo and colors, nothing else.
-export default function CompanyLogin({ slug }: { slug: string }) {
+export default function CompanyLogin({ slug, signedInAs }: { slug: string; signedInAs?: string }) {
   const { data: company, isLoading, isError } = useQuery<CompanyBrand | null>({
     queryKey: [`/api/public/company/${slug}`],
     queryFn: getQueryFn<CompanyBrand | null>({ on401: "returnNull" }),
@@ -44,6 +44,12 @@ export default function CompanyLogin({ slug }: { slug: string }) {
           <h2 className="text-3xl font-bold">Cash Reconciliation</h2>
           <p className="text-muted-foreground mt-1">Sign in with your Employee ID and PIN</p>
         </div>
+        {signedInAs && (
+          <p className="text-xs text-muted-foreground max-w-sm text-center" data-testid="text-signed-in-notice">
+            You are currently signed in as {signedInAs}. This is what this company's staff see. Signing in here switches
+            to that account.
+          </p>
+        )}
         <PinLogin companySlug={slug} />
       </main>
       <footer className="py-4 text-center text-xs text-muted-foreground">Powered by TillVerify</footer>

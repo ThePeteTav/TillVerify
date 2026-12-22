@@ -28,6 +28,8 @@ export interface EmployeeRow {
   totpEnabled: boolean;
   companyId: number | null;
   stores: { id: number; name: string }[];
+  // Other companies a Company Admin was assigned to (besides their own).
+  extraCompanyIds: number[];
 }
 
 export interface VendorCheckRow {

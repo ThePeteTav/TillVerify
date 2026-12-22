@@ -19,6 +19,8 @@ export interface AuthUser {
   twoFactorEnabled: boolean;
   companyId: number | null;
   company: CompanyBrand | null;
+  // Every company a Company Admin can work in (only filled when there is more than one).
+  companies: CompanyBrand[];
   stores: { id: number; name: string }[];
 }
 

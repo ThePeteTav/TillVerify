@@ -234,6 +234,25 @@ export async function registerRoutes(app: Express): Promise<Server> {
     return null;
   }
 
+  const ID_TAKEN = "That Employee ID is already in use.";
+
+  // The extra companies for a Company Admin: must exist, and can't repeat their own company.
+  async function checkExtraCompanies(homeCompanyId: number, ids: number[]): Promise<string | null> {
+    for (const id of ids) {
+      if (id === homeCompanyId) return "That is already this person's own company.";
+      if (!(await storage.getCompany(id))) return "One of those companies doesn't exist.";
+    }
+    return null;
+  }
+
+  // An Employee ID must be free in every company the person works in (their own and any assigned).
+  async function checkLoginFree(companyIds: number[], loginId: string, exceptId?: string): Promise<string | null> {
+    for (const id of companyIds) {
+      if (await storage.loginIdTakenIn(id, loginId, exceptId)) return ID_TAKEN;
+    }
+    return null;
+  }
+
   app.get("/api/employees", isAuthenticated, requireRole(STAFF_ADMINS), async (req: any, res) => {
     try {
       const emp: Employee = req.employee;
@@ -263,7 +282,18 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const problem = await checkStoreAssignment(actor, companyId, body.role, storeIds);
       if (problem) return res.status(400).json({ error: problem });
 
-      res.status(201).json(await storage.createEmployee({ ...body, companyId, storeIds }));
+      // Working in several companies: only the platform owner can assign it, and only for Company Admins.
+      const extraCompanyIds = Array.from(new Set(body.extraCompanyIds));
+      if (extraCompanyIds.length) {
+        if (actor.role !== "admin") return res.status(403).json({ error: "Only the platform owner can assign other companies." });
+        if (body.role !== "company_admin") return res.status(400).json({ error: "Only Company Admins can work in more than one company." });
+        const extraProblem = await checkExtraCompanies(companyId, extraCompanyIds);
+        if (extraProblem) return res.status(400).json({ error: extraProblem });
+      }
+      const idProblem = await checkLoginFree([companyId, ...extraCompanyIds], body.loginId);
+      if (idProblem) return res.status(400).json({ error: idProblem });
+
+      res.status(201).json(await storage.createEmployee({ ...body, companyId, storeIds, extraCompanyIds }));
     } catch (error: any) {
       res.status(400).json({ error: errorMessage(error) });
     }
@@ -307,6 +337,26 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       const role = body.role ?? target.role;
+
+      // Assigning other companies to a Company Admin: platform owner only.
+      if (body.extraCompanyIds !== undefined) {
+        if (actor.role !== "admin") return res.status(403).json({ error: "Only the platform owner can assign other companies." });
+        if (body.extraCompanyIds.length) {
+          if (role !== "company_admin" || !target.companyId) {
+            return res.status(400).json({ error: "Only Company Admins can work in more than one company." });
+          }
+          body.extraCompanyIds = Array.from(new Set(body.extraCompanyIds));
+          const extraProblem = await checkExtraCompanies(target.companyId, body.extraCompanyIds);
+          if (extraProblem) return res.status(400).json({ error: extraProblem });
+        }
+      }
+      // The Employee ID has to stay free in every company this person works in.
+      if (target.companyId && (body.loginId !== undefined || body.extraCompanyIds !== undefined)) {
+        const extras = body.extraCompanyIds ?? (role === "company_admin" ? await storage.getExtraCompanyIds(target.id) : []);
+        const idProblem = await checkLoginFree([target.companyId, ...extras], body.loginId ?? target.loginId, target.id);
+        if (idProblem) return res.status(400).json({ error: idProblem });
+      }
+
       // A new PIN/password must fit the role they will have after this change.
       if (body.pin !== undefined) {
         const secretProblem = credentialProblem(role, body.pin);

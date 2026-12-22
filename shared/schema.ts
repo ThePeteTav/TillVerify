@@ -61,6 +61,13 @@ export const employees = pgTable("employees", {
   uniqueIndex("employees_platform_login_unique").on(t.loginId).where(sql`${t.companyId} IS NULL`),
 ]);
 
+// Extra companies a Company Admin may also work in (their own company is employees.company_id).
+// Only the platform owner assigns these.
+export const employeeCompanies = pgTable("employee_companies", {
+  employeeId: varchar("employee_id").notNull(),
+  companyId: integer("company_id").notNull(),
+}, (t) => [primaryKey({ columns: [t.employeeId, t.companyId] })]);
+
 // Which stores an employee or manager works at (many-to-many).
 export const employeeStores = pgTable("employee_stores", {
   employeeId: varchar("employee_id").notNull(),
@@ -178,6 +185,7 @@ export const insertEmployeeSchema = z.object({
   name: z.string().min(1),
   role: assignableRole.default('employee'),
   storeIds: z.array(z.number().int()).default([]),
+  extraCompanyIds: z.array(z.number().int()).default([]), // platform owner only; Company Admins only
   active: z.boolean().optional(),
   pin: pinSchema,
 });
@@ -187,6 +195,7 @@ export const updateEmployeeSchema = z.object({
   name: z.string().min(1).optional(),
   role: assignableRole.optional(),
   storeIds: z.array(z.number().int()).optional(),
+  extraCompanyIds: z.array(z.number().int()).optional(), // platform owner only
   active: z.boolean().optional(),
   pin: pinSchema.optional(),
   resetTwoFactor: z.boolean().optional(), // platform owner only: turn off someone's two-step login
