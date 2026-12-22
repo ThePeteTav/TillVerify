@@ -50,7 +50,9 @@ export default function ReviewTab({ companyId }: { companyId: number | null }) {
   const close = () => {
     setTarget(null);
     queryClient.invalidateQueries({ queryKey: [key] });
-    queryClient.invalidateQueries({ queryKey: ["/api/reconciliations?review=1&limit=100"] });
+    queryClient.invalidateQueries({
+      predicate: (q) => String(q.queryKey[0]).startsWith("/api/reconciliations"),
+    });
   };
 
   const verifyMutation = useMutation({

@@ -15,7 +15,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Pencil, Plus, Trash2 } from "lucide-react";
 import { type Company, type EmployeeRow, type StoreRow, ROLE_LABELS, cleanError, withCompany } from "./shared";
 
-const EMPTY = { loginId: "", name: "", role: "employee" as Role, storeIds: [] as number[], extraCompanyIds: [] as number[], pin: "", active: true };
+const EMPTY = { loginId: "", name: "", email: "", role: "employee" as Role, storeIds: [] as number[], extraCompanyIds: [] as number[], pin: "", active: true };
 
 export default function EmployeesTab({ companyId }: { companyId: number | null }) {
   const { user } = useAuth();
@@ -49,7 +49,7 @@ export default function EmployeesTab({ companyId }: { companyId: number | null }
   const startEdit = (e: EmployeeRow) => {
     setEditing(e);
     setForm({
-      loginId: e.loginId, name: e.name, role: e.role, storeIds: e.stores.map((s) => s.id),
+      loginId: e.loginId, name: e.name, email: e.email ?? "", role: e.role, storeIds: e.stores.map((s) => s.id),
       extraCompanyIds: e.extraCompanyIds ?? [], pin: "", active: e.active,
     });
     setOpen(true);
@@ -65,6 +65,8 @@ export default function EmployeesTab({ companyId }: { companyId: number | null }
         active: form.active,
       };
       if (form.pin) body.pin = form.pin;
+      // Work emails decide who receives messages, so only Company Admins and the owner set them.
+      if (!isManager) body.email = form.email.trim();
       if (isOwner) body.extraCompanyIds = form.role === "company_admin" ? form.extraCompanyIds : [];
       if (editing) return (await apiRequest("PUT", `/api/employees/${editing.id}`, body)).json();
       if (companyId) body.companyId = companyId;
@@ -149,6 +151,7 @@ export default function EmployeesTab({ companyId }: { companyId: number | null }
                   <TableCell className="font-mono">{e.loginId}</TableCell>
                   <TableCell>
                     {e.name}
+                    {!isManager && e.role === "manager" && !e.email && <div className="text-xs text-destructive">No work email (gets no messages)</div>}
                     {isVisiting(e) && <div className="text-xs text-muted-foreground">Visiting from {e.companyName ?? "another company"}</div>}
                   </TableCell>
                   <TableCell><Badge variant="secondary">{ROLE_LABELS[e.role]}</Badge></TableCell>
@@ -231,6 +234,12 @@ export default function EmployeesTab({ companyId }: { companyId: number | null }
               <Label htmlFor="emp-name">Name</Label>
               <Input id="emp-name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} data-testid="input-employee-name" />
             </div>
+            {!isManager && form.role === "manager" && (
+              <div className="space-y-2">
+                <Label htmlFor="emp-email">Work email (for Teams or Slack messages)</Label>
+                <Input id="emp-email" type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} data-testid="input-employee-email" />
+              </div>
+            )}
             {!editingOwner && (
               <div className="space-y-2">
                 <Label>Role</Label>

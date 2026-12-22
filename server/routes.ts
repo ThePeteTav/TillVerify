@@ -12,15 +12,20 @@ import {
   vendorCheckSchema,
   verifySchema,
   notificationSchema,
+  notificationSettingsSchema,
   type Employee,
   type NotificationDestination,
+  type NotificationSettings,
   type ReconciliationWithVendorChecks,
   credentialProblem,
 } from "@shared/schema";
 import { setupAuth, isAuthenticated, requireRole, publicCompany } from "./auth";
 import { generateReconciliationPDF, generateStoreWorkbook } from "./reportGenerator";
 import { submitToGoogleSheets } from "./googleSheets";
-import { webhookProblem, sealWebhook, sendTest, notifyCloseSubmitted, notifyDepositOff, inBackground } from "./notifications";
+import {
+  webhookProblem, slackTokenProblem, sealWebhook, sealDmLink, sealSlackToken, sendTest, sendTestDirect,
+  notifyCloseSubmitted, notifyVerified, notifyDepositOff, inBackground,
+} from "./notifications";
 
 const PLATFORM = ["admin"]; // the platform owner (you)
 const COMPANY_LEVEL = ["admin", "company_admin"];
@@ -65,6 +70,26 @@ async function canSeeReconciliation(employee: Employee, rec: ReconciliationWithV
     return !!rec.storeId && mine.includes(rec.storeId);
   }
   return false;
+}
+
+// A manager counts the deposit bag without knowing what should be in it, so the money
+// figures of a deposit stay hidden from managers until it has been verified.
+function isLockedFor(employee: Employee, rec: ReconciliationWithVendorChecks) {
+  return employee.role === "manager" && rec.verificationStatus === "pending";
+}
+
+// What a manager may still see of a locked deposit: who, when, the flags and the vendor checks.
+function lockFor(employee: Employee, rec: ReconciliationWithVendorChecks) {
+  if (!isLockedFor(employee, rec)) return rec;
+  const {
+    id, storeId, storeName, companyId, userName, createdAt, submittedAt, isSubmitted,
+    difference, needsReview, checkMismatchOverride, verificationStatus, vendorChecks, vendorCheckTotal,
+  } = rec;
+  return {
+    id, storeId, storeName, companyId, userName, createdAt, submittedAt, isSubmitted,
+    difference, needsReview, checkMismatchOverride, verificationStatus, vendorChecks, vendorCheckTotal,
+    locked: true,
+  };
 }
 
 // Employees are never told when their count is off. Anything that would reveal
@@ -275,6 +300,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (actor.role === "manager" && body.role !== "employee") {
         return res.status(403).json({ error: "Managers can only add regular employees." });
       }
+      // Work emails decide who receives messages, so managers can't set them.
+      if (actor.role === "manager" && body.email) {
+        return res.status(403).json({ error: "Only a Company Admin can set notification emails." });
+      }
       const secretProblem = credentialProblem(body.role, body.pin);
       if (secretProblem) return res.status(400).json({ error: secretProblem });
       const companyId = actor.role === "admin" ? body.companyId : actor.companyId;
@@ -327,6 +356,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       if (actor.role === "manager" && body.role && body.role !== "employee") {
         return res.status(403).json({ error: "Managers can't change roles." });
+      }
+      if (actor.role === "manager" && body.email !== undefined && (body.email || null) !== target.email) {
+        return res.status(403).json({ error: "Only a Company Admin can set notification emails." });
       }
       // Only the platform owner can turn off someone else's two-step login (for example, a lost phone).
       if (body.resetTwoFactor && actor.role !== "admin") {
@@ -511,7 +543,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const wanted = req.query.storeId ? parseInt(req.query.storeId as string) : undefined;
       if (wanted !== undefined) storeIds = storeIds && !storeIds.includes(wanted) ? [] : [wanted];
       const limit = req.query.limit ? parseInt(req.query.limit as string) : 200;
-      res.json(await storage.getReconciliations({ companyId, storeIds, limit, pendingReview: req.query.review === "1" }));
+      const records = await storage.getReconciliations({ companyId, storeIds, limit, pendingReview: req.query.review === "1" });
+      res.json(records.map((r) => lockFor(emp, r)));
     } catch (error: any) {
       res.status(500).json({ error: error.message });
     }
@@ -534,7 +567,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const to = req.query.to ? new Date(`${req.query.to}T23:59:59.999`) : undefined;
 
       const storeList = await storage.getStores({ companyId, storeIds });
-      const records = await storage.getReconciliations({ storeIds: storeList.map((s) => s.id), from, to, limit: 100000 });
+      const found = await storage.getReconciliations({ storeIds: storeList.map((s) => s.id), from, to, limit: 100000 });
+      const records = found.filter((r) => !isLockedFor(emp, r));
 
       const buffer = generateStoreWorkbook(
         storeList.map((s) => ({ name: s.name, reconciliations: records.filter((r) => r.storeId === s.id) })),
@@ -556,7 +590,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const reconciliation = await storage.getReconciliation(parseInt(req.params.id));
       if (!reconciliation) return res.status(404).json({ error: "Reconciliation not found" });
       if (!(await canSeeReconciliation(emp, reconciliation))) return res.status(403).json({ error: "Forbidden" });
-      res.json(emp.role === "employee" ? redactForStaff(reconciliation) : reconciliation);
+      res.json(emp.role === "employee" ? redactForStaff(reconciliation) : lockFor(emp, reconciliation));
     } catch (error: any) {
       res.status(500).json({ error: error.message });
     }
@@ -568,6 +602,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const reconciliation = await storage.getReconciliation(id);
       if (!reconciliation) return res.status(404).json({ error: "Reconciliation not found" });
       if (!(await canSeeReconciliation(req.employee, reconciliation))) return res.status(403).json({ error: "Forbidden" });
+      if (isLockedFor(req.employee, reconciliation)) {
+        return res.status(403).json({ error: "This report unlocks once the deposit has been verified." });
+      }
 
       const company = reconciliation.companyId ? await storage.getCompany(reconciliation.companyId) : undefined;
       const pdfBuffer = generateReconciliationPDF(reconciliation, company?.logo);
@@ -632,6 +669,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       if (matches(body.count1)) {
         await storage.saveVerification(rec.id, { ...who, status: "verified", count1: body.count1 });
+        inBackground(notifyVerified(rec.id, emp.name));
         return res.json({ result: "verified" });
       }
       if (body.count2 === undefined) {
@@ -639,6 +677,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       if (matches(body.count2)) {
         await storage.saveVerification(rec.id, { ...who, status: "verified", count1: body.count1, count2: body.count2, note: body.note });
+        inBackground(notifyVerified(rec.id, emp.name));
         return res.json({ result: "verified", firstCountWasOff: true });
       }
       if (!body.note?.trim()) {
@@ -654,8 +693,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   // --- Notifications (platform owner and company admins; managers don't set these up) ---
 
-  // Never send the secret link back to the browser.
-  const publicDestination = ({ webhook, ...rest }: NotificationDestination) => rest;
+  // Secret links and tokens are never sent back to the browser, only a short hint of them.
+  const publicDestination = ({ webhook, includeAmounts, ...rest }: NotificationDestination) => rest;
+  const publicSettings = ({ dmWebhook, slackToken, companyId, ...rest }: NotificationSettings) => rest;
+
+  // The platform owner names the company; everyone else gets their own.
+  const notificationCompany = async (actor: Employee, requested: unknown) => {
+    const id = actor.role === "admin" ? Number(requested) || 0 : actor.companyId;
+    return id && (await storage.getCompany(id)) ? id : undefined;
+  };
 
   async function loadDestination(actor: Employee, id: string) {
     const dest = await storage.getNotificationDestination(parseInt(id) || 0);
@@ -670,27 +716,75 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.get("/api/notifications", isAuthenticated, requireRole(COMPANY_LEVEL), async (req: any, res) => {
     try {
-      const companyId = companyScope(req.employee, req.query.companyId);
-      if (companyId === undefined) return res.status(400).json({ error: "Pick a company." });
-      res.json((await storage.getNotificationDestinations(companyId)).map(publicDestination));
+      const companyId = await notificationCompany(req.employee, req.query.companyId);
+      if (!companyId) return res.status(400).json({ error: "Pick a company." });
+      const stores = await storage.getStores({ companyId });
+      const managers = await Promise.all(stores.map((s) => storage.getStoreManagers(s.id)));
+      res.json({
+        settings: publicSettings(await storage.getNotificationSettings(companyId)),
+        recipients: (await storage.getNotificationDestinations(companyId)).map(publicDestination),
+        // Stores whose manager messages would reach nobody.
+        storesWithoutManagerEmail: stores.filter((_, i) => !managers[i].some((m) => m.email)).map((s) => s.name),
+      });
     } catch (error: any) {
       res.status(500).json({ error: error.message });
     }
   });
 
+  app.put("/api/notifications/settings", isAuthenticated, requireRole(COMPANY_LEVEL), async (req: any, res) => {
+    try {
+      const { companyId: requested, dmWebhookUrl, slackToken, ...body } = notificationSettingsSchema.parse(req.body);
+      const companyId = await notificationCompany(req.employee, requested);
+      if (!companyId) return res.status(400).json({ error: "Pick a company." });
+      const problem =
+        (dmWebhookUrl ? webhookProblem("teams", dmWebhookUrl) : null) ?? (slackToken ? slackTokenProblem(slackToken) : null);
+      if (problem) return res.status(400).json({ error: problem });
+      const patch = {
+        ...body,
+        ...(dmWebhookUrl === undefined ? {} : dmWebhookUrl ? sealDmLink(dmWebhookUrl) : { dmWebhook: null, dmWebhookHint: null }),
+        ...(slackToken === undefined ? {} : slackToken ? sealSlackToken(slackToken) : { slackToken: null, slackTokenHint: null }),
+        ...(dmWebhookUrl !== undefined || slackToken !== undefined || body.dmService ? { dmLastError: null } : {}),
+      };
+      res.json(publicSettings(await storage.updateNotificationSettings(companyId, patch)));
+    } catch (error: any) {
+      res.status(400).json({ error: errorMessage(error) });
+    }
+  });
+
+  app.post("/api/notifications/test-dm", isAuthenticated, requireRole(COMPANY_LEVEL), async (req: any, res) => {
+    try {
+      const companyId = await notificationCompany(req.employee, req.body?.companyId);
+      if (!companyId) return res.status(400).json({ error: "Pick a company." });
+      const email = z.string().trim().email("Enter the email address to send the test to").parse(req.body?.email);
+      const problem = await sendTestDirect(companyId, email);
+      if (problem) return res.status(400).json({ error: problem });
+      res.json({ ok: true });
+    } catch (error: any) {
+      res.status(400).json({ error: errorMessage(error) });
+    }
+  });
+
   app.post("/api/notifications", isAuthenticated, requireRole(COMPANY_LEVEL), async (req: any, res) => {
     try {
-      const actor: Employee = req.employee;
-      const { webhookUrl, companyId: requested, ...body } = notificationSchema.parse(req.body);
-      const companyId = actor.role === "admin" ? requested : actor.companyId;
-      if (!companyId || !(await storage.getCompany(companyId))) return res.status(400).json({ error: "Pick a company." });
-      if (!webhookUrl) return res.status(400).json({ error: "Paste the webhook link." });
-      const problem = webhookProblem(body.kind, webhookUrl) ?? (await storesProblem(companyId, body.storeIds));
+      const { webhookUrl, email, events, companyId: requested, ...body } = notificationSchema.parse(req.body);
+      const companyId = await notificationCompany(req.employee, requested);
+      if (!companyId) return res.status(400).json({ error: "Pick a company." });
+      const person = body.kind === "person";
+      if (person && !email) return res.status(400).json({ error: "Enter their work email." });
+      if (!person && !webhookUrl) return res.status(400).json({ error: "Paste the webhook link." });
+      const problem =
+        (body.kind === "person" ? null : webhookProblem(body.kind, webhookUrl!)) ?? (await storesProblem(companyId, body.storeIds));
       if (problem) return res.status(400).json({ error: problem });
       if ((await storage.getNotificationDestinations(companyId)).length >= 20) {
-        return res.status(400).json({ error: "That's the most destinations a company can have." });
+        return res.status(400).json({ error: "That's the most recipients a company can have." });
       }
-      res.status(201).json(publicDestination(await storage.createNotificationDestination({ ...body, companyId, ...sealWebhook(webhookUrl) })));
+      const created = await storage.createNotificationDestination({
+        ...body,
+        companyId,
+        events: events ?? [],
+        ...(person ? { email } : sealWebhook(webhookUrl!)),
+      });
+      res.status(201).json(publicDestination(created));
     } catch (error: any) {
       res.status(400).json({ error: errorMessage(error) });
     }
@@ -700,11 +794,21 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const dest = await loadDestination(req.employee, req.params.id);
       if (!dest) return res.status(404).json({ error: "Not found" });
-      const { webhookUrl, companyId: _ignored, ...body } = notificationSchema.parse(req.body);
-      if (body.kind !== dest.kind && !webhookUrl) return res.status(400).json({ error: "Paste the new webhook link." });
-      const problem = (webhookUrl ? webhookProblem(body.kind, webhookUrl) : null) ?? (await storesProblem(dest.companyId, body.storeIds));
+      const { webhookUrl, email, events, companyId: _ignored, ...body } = notificationSchema.parse(req.body);
+      const person = body.kind === "person";
+      if (person && !(email || dest.email)) return res.status(400).json({ error: "Enter their work email." });
+      if (!person && body.kind !== dest.kind && !webhookUrl) return res.status(400).json({ error: "Paste the new webhook link." });
+      const problem =
+        (body.kind !== "person" && webhookUrl ? webhookProblem(body.kind, webhookUrl) : null) ??
+        (await storesProblem(dest.companyId, body.storeIds));
       if (problem) return res.status(400).json({ error: problem });
-      const patch = { ...body, ...(webhookUrl ? { ...sealWebhook(webhookUrl), lastError: null } : {}) };
+      const patch = {
+        ...body,
+        ...(events ? { events } : {}),
+        ...(person
+          ? { email: email || dest.email, webhook: null, webhookHint: null }
+          : { email: null, ...(webhookUrl ? { ...sealWebhook(webhookUrl), lastError: null } : {}) }),
+      };
       res.json(publicDestination((await storage.updateNotificationDestination(dest.id, patch))!));
     } catch (error: any) {
       res.status(400).json({ error: errorMessage(error) });

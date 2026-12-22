@@ -13,7 +13,8 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Pencil, Plus, Trash2 } from "lucide-react";
 import { type StoreRow, cleanError, money, withCompany } from "./shared";
 
-const EMPTY = { name: "", startingCash: "", tolerance: "", requireManagerApproval: true, googleSheetId: "" };
+const EMPTY = { name: "", startingCash: "", tolerance: "", requireManagerApproval: true, googleSheetId: "", openDays: [1, 2, 3, 4, 5] };
+const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
 export default function StoresTab({ companyId }: { companyId: number | null }) {
   const { user } = useAuth();
@@ -44,6 +45,7 @@ export default function StoresTab({ companyId }: { companyId: number | null }) {
       tolerance: s.tolerance,
       requireManagerApproval: s.requireManagerApproval,
       googleSheetId: s.googleSheetId ?? "",
+      openDays: s.openDays,
     });
     setOpen(true);
   };
@@ -56,6 +58,7 @@ export default function StoresTab({ companyId }: { companyId: number | null }) {
         tolerance: form.tolerance,
         requireManagerApproval: form.requireManagerApproval,
         googleSheetId: form.googleSheetId.trim() || null,
+        openDays: form.openDays,
       };
       if (editing) return (await apiRequest("PUT", `/api/stores/${editing.id}`, body)).json();
       return (await apiRequest("POST", "/api/stores", { ...body, companyId })).json();
@@ -158,6 +161,21 @@ export default function StoresTab({ companyId }: { companyId: number | null }) {
               <div className="space-y-2">
                 <Label htmlFor="store-tol">Flag for manager if off by more than ($)</Label>
                 <Input id="store-tol" inputMode="decimal" value={form.tolerance} onChange={(e) => setForm({ ...form, tolerance: e.target.value })} data-testid="input-store-tolerance" />
+              </div>
+            </div>
+            <div className="space-y-2">
+              <Label>Open days (used for reminders and missing-close alerts)</Label>
+              <div className="flex flex-wrap gap-3">
+                {DAYS.map((day, i) => (
+                  <label key={day} className="flex items-center gap-1 cursor-pointer">
+                    <Checkbox
+                      checked={form.openDays.includes(i)}
+                      onCheckedChange={(v) => setForm({ ...form, openDays: v === true ? [...form.openDays, i].sort() : form.openDays.filter((d) => d !== i) })}
+                      data-testid={`checkbox-day-${i}`}
+                    />
+                    <span className="text-sm">{day}</span>
+                  </label>
+                ))}
               </div>
             </div>
             <div className="space-y-2">

@@ -2,9 +2,11 @@ import { and, desc, eq, gte, inArray, isNull, lte, or, sql } from "drizzle-orm";
 import bcrypt from "bcryptjs";
 import { db } from "./db";
 import {
-  employees, employeeStores, employeeCompanies, notificationDestinations, reconciliations, stores, companies, vendorChecks,
+  employees, employeeStores, employeeCompanies, notificationDestinations, notificationSettings, notificationLog,
+  reconciliations, stores, companies, vendorChecks,
   type Employee,
   type NotificationDestination,
+  type NotificationSettings,
   type PublicEmployee,
   type UpdateEmployee,
   type Reconciliation,
@@ -29,6 +31,7 @@ export interface NewEmployee {
   extraCompanyIds?: number[];
   active?: boolean;
   pin: string;
+  email?: string;
 }
 
 export interface ReconciliationFilter {
@@ -117,6 +120,40 @@ export class DatabaseStorage {
 
   async deleteNotificationDestination(id: number): Promise<void> {
     await db.delete(notificationDestinations).where(eq(notificationDestinations.id, id));
+  }
+
+  /** The company's notification settings; one with the defaults until something is saved. */
+  async getNotificationSettings(companyId: number): Promise<NotificationSettings> {
+    const [row] = await db.select().from(notificationSettings).where(eq(notificationSettings.companyId, companyId));
+    if (row) return row;
+    await db.insert(notificationSettings).values({ companyId }).onConflictDoNothing();
+    return this.getNotificationSettings(companyId);
+  }
+
+  async updateNotificationSettings(
+    companyId: number,
+    patch: Partial<typeof notificationSettings.$inferInsert>,
+  ): Promise<NotificationSettings> {
+    await this.getNotificationSettings(companyId);
+    if (Object.keys(patch).length) {
+      await db.update(notificationSettings).set(patch).where(eq(notificationSettings.companyId, companyId));
+    }
+    return this.getNotificationSettings(companyId);
+  }
+
+  /** True the first time a key is claimed, so each timed message goes out once. */
+  async claimNotification(key: string): Promise<boolean> {
+    const rows = await db.insert(notificationLog).values({ key }).onConflictDoNothing().returning();
+    return rows.length > 0;
+  }
+
+  /** The people who get a store's "store manager" messages: its active managers, with their work email if set. */
+  async getStoreManagers(storeId: number): Promise<{ name: string; email: string | null }[]> {
+    return db
+      .select({ name: employees.name, email: employees.email })
+      .from(employeeStores)
+      .innerJoin(employees, eq(employees.id, employeeStores.employeeId))
+      .where(and(eq(employeeStores.storeId, storeId), eq(employees.role, "manager"), eq(employees.active, true)));
   }
 
   // ---- Stores ----
@@ -290,6 +327,7 @@ export class DatabaseStorage {
           companyId: input.companyId,
           loginId: input.loginId,
           name: input.name,
+          email: input.email || null,
           role: input.role,
           active: input.active ?? true,
           pinHash,
@@ -310,6 +348,7 @@ export class DatabaseStorage {
     const patch: Partial<typeof employees.$inferInsert> = { updatedAt: new Date() };
     if (updates.loginId !== undefined) patch.loginId = updates.loginId;
     if (updates.name !== undefined) patch.name = updates.name;
+    if (updates.email !== undefined) patch.email = updates.email || null;
     if (updates.role !== undefined) patch.role = updates.role;
     if (updates.active !== undefined) patch.active = updates.active;
     if (updates.pin !== undefined) patch.pinHash = await bcrypt.hash(updates.pin, 12);

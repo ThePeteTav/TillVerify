@@ -17,12 +17,14 @@ export interface StoreRow {
   tolerance: string;
   requireManagerApproval: boolean;
   googleSheetId: string | null;
+  openDays: number[]; // 0 = Sunday
 }
 
 export interface EmployeeRow {
   id: string;
   loginId: string;
   name: string;
+  email: string | null;
   role: Role;
   active: boolean;
   totpEnabled: boolean;
@@ -64,6 +66,32 @@ export interface ReconciliationRow {
   check1Amount: string | null;
   check2Amount: string | null;
   check3Amount: string | null;
+  check1Date: string | null;
+  check1Number: string | null;
+  check1Name: string | null;
+  check2Date: string | null;
+  check2Number: string | null;
+  check2Name: string | null;
+  check3Date: string | null;
+  check3Number: string | null;
+  check3Name: string | null;
+  cashOut: string;
+  notes: string | null;
+  hundreds: number | null;
+  fifties: number | null;
+  twenties: number | null;
+  tens: number | null;
+  fives: number | null;
+  ones: number | null;
+  quarters: number | null;
+  dimes: number | null;
+  nickels: number | null;
+  pennies: number | null;
+  verifyCount1: string | null;
+  verifyCount2: string | null;
+  verificationNote: string | null;
+  /** Set for managers until the deposit is verified; the money fields are then left out. */
+  locked?: boolean;
 }
 
 export const ROLE_LABELS: Record<Role, string> = {

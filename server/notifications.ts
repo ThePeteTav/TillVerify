@@ -1,14 +1,20 @@
-// Sends a company's notifications to Teams (a Workflows webhook) and Slack (an incoming webhook).
+// Sends a company's notifications: to Teams and Slack channels (webhook links), and as direct
+// messages to people (a Teams "Workflows" flow, or a Slack app's bot token).
 // Messages go out in the background: a problem sending never blocks or fails an employee's close,
 // and nothing here is ever shown to the employee.
 import { storage } from "./storage";
 import { encryptSecret, decryptSecret } from "./twoFactor";
-import type { NotificationDestination, NotificationEvent, ReconciliationWithVendorChecks } from "@shared/schema";
+import { businessDay, dayLabel } from "./localTime";
+import type {
+  NotificationDestination, NotificationSettings, ReconciliationWithVendorChecks, Store,
+} from "@shared/schema";
+import { DEFAULT_TEMPLATES, EVENT_INFO, renderTemplate, type NotificationEvent } from "@shared/notificationTemplates";
 
-type Kind = "teams" | "slack";
+type Service = "teams" | "slack";
+const SERVICE_NAME: Record<Service, string> = { teams: "Teams", slack: "Slack" };
 
 // Only real Teams/Slack webhook addresses are accepted, so this can't be pointed at anything else.
-export function webhookProblem(kind: Kind, value: string): string | null {
+export function webhookProblem(kind: Service, value: string): string | null {
   let url: URL;
   try {
     url = new URL(value);
@@ -27,9 +33,20 @@ export function webhookProblem(kind: Kind, value: string): string | null {
     : "That doesn't look like a Teams Workflows link. It should be on logic.azure.com or api.powerplatform.com.";
 }
 
+export function slackTokenProblem(value: string): string | null {
+  return /^xoxb-[A-Za-z0-9-]{10,}$/.test(value) ? null : "Paste the Slack app's Bot User OAuth Token. It starts with xoxb-";
+}
+
 export function sealWebhook(value: string): { webhook: string; webhookHint: string } {
   return { webhook: encryptSecret(value), webhookHint: `${new URL(value).hostname} …${value.slice(-4)}` };
 }
+
+export const sealDmLink = (value: string) => {
+  const { webhook, webhookHint } = sealWebhook(value);
+  return { dmWebhook: webhook, dmWebhookHint: webhookHint };
+};
+
+export const sealSlackToken = (value: string) => ({ slackToken: encryptSecret(value), slackTokenHint: `xoxb …${value.slice(-4)}` });
 
 interface Message {
   title: string;
@@ -39,36 +56,32 @@ interface Message {
 
 // Names typed by people are stripped of characters that could turn into links or mentions.
 const clean = (value: string) => value.replace(/[\[\]()<>|`*_~]/g, "").replace(/\s+/g, " ").trim().slice(0, 80);
-const money = (n: number) => `$${Math.abs(n).toFixed(2)}`;
+const money = (n: number) => `$${Math.abs(n).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
-function slackPayload(m: Message) {
+function slackText(m: Message): string {
   const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   const parts = [`*${esc(m.title)}*`, ...m.lines.map(esc)];
   if (m.link) parts.push(`<${m.link.url}|${esc(m.link.label)}>`);
-  return { text: parts.join("\n") };
+  return parts.join("\n");
 }
 
-function teamsPayload(m: Message) {
+function teamsCard(m: Message) {
   return {
-    type: "message",
-    attachments: [
-      {
-        contentType: "application/vnd.microsoft.card.adaptive",
-        contentUrl: null,
-        content: {
-          $schema: "http://adaptivecards.io/schemas/adaptive-card.json",
-          type: "AdaptiveCard",
-          version: "1.4",
-          body: [
-            { type: "TextBlock", text: m.title, weight: "Bolder", size: "Medium", wrap: true },
-            ...m.lines.map((text) => ({ type: "TextBlock", text, wrap: true })),
-          ],
-          actions: m.link ? [{ type: "Action.OpenUrl", title: m.link.label, url: m.link.url }] : [],
-        },
-      },
+    $schema: "http://adaptivecards.io/schemas/adaptive-card.json",
+    type: "AdaptiveCard",
+    version: "1.4",
+    body: [
+      { type: "TextBlock", text: m.title, weight: "Bolder", size: "Medium", wrap: true },
+      ...m.lines.map((text) => ({ type: "TextBlock", text, wrap: true })),
     ],
+    actions: m.link ? [{ type: "Action.OpenUrl", title: m.link.label, url: m.link.url }] : [],
   };
 }
+
+const teamsChannelPayload = (m: Message) => ({
+  type: "message",
+  attachments: [{ contentType: "application/vnd.microsoft.card.adaptive", contentUrl: null, content: teamsCard(m) }],
+});
 
 // The address of this app, for the link in a message. Taken from server settings, never from the
 // incoming request, so nobody can slip a different web address into a manager's chat.
@@ -78,111 +91,265 @@ function appUrl(): string | null {
   return process.env.NODE_ENV === "production" ? null : `http://localhost:${process.env.PORT || 5000}`;
 }
 
-/** Posts one message and records whether it worked. Returns null on success, otherwise what went wrong. */
-async function deliver(dest: NotificationDestination, message: Message): Promise<string | null> {
-  let problem: string | null = null;
+function request(url: string, body: string, contentType: string, token?: string) {
+  return fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": contentType, ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    body,
+    redirect: "error",
+    signal: AbortSignal.timeout(10_000),
+  });
+}
+
+// The error text can contain the secret link, so it is never stored or logged.
+const unreachable = (error: any) =>
+  error?.name === "TimeoutError" ? "Timed out while sending." : "Couldn't reach the address. Check the link.";
+
+async function postWebhook(service: Service, url: string, payload: unknown): Promise<string | null> {
   try {
-    const url = decryptSecret(dest.webhook);
-    const res = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(dest.kind === "slack" ? slackPayload(message) : teamsPayload(message)),
-      redirect: "error",
-      signal: AbortSignal.timeout(10_000),
-    });
-    if (!res.ok) problem = `${dest.kind === "slack" ? "Slack" : "Teams"} answered with error ${res.status}. Check the link.`;
+    const res = await request(url, JSON.stringify(payload), "application/json");
+    return res.ok ? null : `${SERVICE_NAME[service]} answered with error ${res.status}. Check the link.`;
   } catch (error: any) {
-    // The error text can contain the secret link, so it is not stored or logged.
-    problem = error?.name === "TimeoutError" ? "Timed out while sending." : "Couldn't reach the address. Check the link.";
+    return unreachable(error);
   }
-  await storage.updateNotificationDestination(dest.id, problem ? { lastError: problem } : { lastError: null, lastSentAt: new Date() });
+}
+
+function slackError(code: string, email: string): string {
+  if (code === "users_not_found") return `No Slack user was found for ${email}.`;
+  if (["invalid_auth", "not_authed", "token_revoked", "account_inactive"].includes(code)) {
+    return "Slack didn't accept the token. Paste a current one.";
+  }
+  if (code === "missing_scope") return "The Slack app is missing a permission. It needs chat:write, users:read and users:read.email.";
+  return `Slack answered: ${code}`;
+}
+
+async function slackDirect(token: string, email: string, m: Message): Promise<string | null> {
+  try {
+    const found = await (await request(
+      "https://slack.com/api/users.lookupByEmail",
+      new URLSearchParams({ email }).toString(),
+      "application/x-www-form-urlencoded",
+      token,
+    )).json();
+    if (!found.ok) return slackError(found.error, email);
+    // Posting to a person's user ID opens the direct message with them.
+    const sent = await (await request(
+      "https://slack.com/api/chat.postMessage",
+      JSON.stringify({ channel: found.user.id, text: slackText(m) }),
+      "application/json; charset=utf-8",
+      token,
+    )).json();
+    return sent.ok ? null : slackError(sent.error, email);
+  } catch (error: any) {
+    return unreachable(error);
+  }
+}
+
+/** A direct message to one person. Returns null on success, otherwise what went wrong. */
+async function sendDirect(settings: NotificationSettings, email: string, m: Message): Promise<string | null> {
+  if (settings.dmService === "slack") {
+    if (!settings.slackToken) return "No Slack token is set up for direct messages yet.";
+    return slackDirect(decryptSecret(settings.slackToken), email, m);
+  }
+  if (!settings.dmWebhook) return "No Teams direct-message link is set up yet.";
+  // The flow reads who to message and what to show from these two fields.
+  return postWebhook("teams", decryptSecret(settings.dmWebhook), { recipient: email, card: teamsCard(m) });
+}
+
+const outcome = (problem: string | null) => (problem ? { lastError: problem } : { lastError: null, lastSentAt: new Date() });
+
+async function sendChannel(dest: NotificationDestination, m: Message): Promise<string | null> {
+  const service: Service = dest.kind === "slack" ? "slack" : "teams";
+  const problem = dest.webhook
+    ? await postWebhook(service, decryptSecret(dest.webhook), service === "slack" ? { text: slackText(m) } : teamsChannelPayload(m))
+    : "No webhook link is set up.";
+  await storage.updateNotificationDestination(dest.id, outcome(problem));
   if (problem) console.error(`Notification ${dest.id} failed: ${problem}`);
   return problem;
 }
 
-export async function sendTest(dest: NotificationDestination): Promise<string | null> {
-  const company = await storage.getCompany(dest.companyId);
+async function recordDirect(companyId: number, problem: string | null) {
+  await storage.updateNotificationSettings(
+    companyId,
+    problem ? { dmLastError: problem } : { dmLastError: null, dmLastSentAt: new Date() },
+  );
+  if (problem) console.error(`Direct message for company ${companyId} failed: ${problem}`);
+}
+
+async function testMessage(companyId: number): Promise<Message> {
+  const company = await storage.getCompany(companyId);
   const base = appUrl();
-  return deliver(dest, {
+  return {
     title: `Test from TillVerify: ${clean(company?.name ?? "")}`,
     lines: ["If you can read this, notifications are set up correctly."],
     link: base && company ? { label: "Open TillVerify", url: `${base}/c/${company.slug}` } : undefined,
-  });
+  };
 }
 
-/** Sends to every destination that asked for at least one of these events for this store. */
-async function broadcast(
-  rec: ReconciliationWithVendorChecks,
-  happened: NotificationEvent[],
-  build: (events: NotificationEvent[]) => Pick<Message, "title" | "lines">,
-) {
-  if (!rec.companyId) return;
-  const company = await storage.getCompany(rec.companyId);
-  if (!company) return;
-  const base = appUrl();
-  const link = base ? { label: "Verify this deposit", url: `${base}/c/${company.slug}/review` } : undefined;
-  const store = clean(rec.storeName ?? "A store");
+export async function sendTest(dest: NotificationDestination): Promise<string | null> {
+  const message = await testMessage(dest.companyId);
+  if (dest.kind !== "person") return sendChannel(dest, message);
+  const problem = await sendDirect(await storage.getNotificationSettings(dest.companyId), dest.email ?? "", message);
+  await storage.updateNotificationDestination(dest.id, outcome(problem));
+  return problem;
+}
 
-  const destinations = await storage.getNotificationDestinations(rec.companyId);
-  await Promise.all(
-    destinations.map((dest) => {
-      if (!dest.enabled) return null;
-      if (dest.storeIds.length && !(rec.storeId && dest.storeIds.includes(rec.storeId))) return null;
-      const wanted = happened.filter((e) => dest.events.includes(e));
-      if (!wanted.length) return null;
-      // "No amounts" destinations learn only that something is waiting, not what.
-      const content = dest.includeAmounts ? build(wanted) : { title: `${store} has a close that needs review`, lines: [] };
-      return deliver(dest, { ...content, link });
+export async function sendTestDirect(companyId: number, email: string): Promise<string | null> {
+  const problem = await sendDirect(await storage.getNotificationSettings(companyId), email, await testMessage(companyId));
+  await recordDirect(companyId, problem);
+  return problem;
+}
+
+interface Subject {
+  companyId: number;
+  storeId: number | null;
+  storeName: string | null;
+  day: (timeZone: string) => number;
+}
+
+/** Which message a recipient gets for this, or nothing if they aren't ticked for it. */
+type Choose = (ticked: string[]) => NotificationEvent | undefined;
+
+const only = (event: NotificationEvent): Choose => (ticked) => (ticked.includes(event) ? event : undefined);
+
+/** Sends each recipient ticked for this one message: the store's managers, people, then channels. */
+async function broadcast(subject: Subject, choose: Choose, values: Record<string, string> = {}) {
+  const company = await storage.getCompany(subject.companyId);
+  if (!company) return;
+  const settings = await storage.getNotificationSettings(company.id);
+  const base = appUrl();
+  const all = {
+    store: clean(subject.storeName ?? "A store"),
+    date: dayLabel(subject.day(settings.timeZone)),
+    ...values,
+  };
+  const compose = (event: NotificationEvent): Message => {
+    const label = EVENT_INFO[event].button;
+    return {
+      ...renderTemplate(event, settings.templates[event] ?? DEFAULT_TEMPLATES[event], all),
+      link: base && label ? { label, url: `${base}/c/${company.slug}/review` } : undefined,
+    };
+  };
+
+  // Keyed by address and message, so someone who is both a manager and a named person hears it once.
+  const direct = new Map<string, { email: string; event: NotificationEvent; people: number[] }>();
+  const addDirect = (email: string, event: NotificationEvent, personId?: number) => {
+    const key = `${email.toLowerCase()}|${event}`;
+    const entry = direct.get(key) ?? { email, event, people: [] };
+    if (personId) entry.people.push(personId);
+    direct.set(key, entry);
+  };
+
+  const managerEvent = choose(settings.managerEvents);
+  if (managerEvent && subject.storeId) {
+    for (const manager of await storage.getStoreManagers(subject.storeId)) {
+      if (manager.email) addDirect(manager.email, managerEvent);
+    }
+  }
+
+  const channels: Promise<unknown>[] = [];
+  for (const dest of await storage.getNotificationDestinations(company.id)) {
+    if (!dest.enabled) continue;
+    if (dest.storeIds.length && !(subject.storeId && dest.storeIds.includes(subject.storeId))) continue;
+    const event = choose(dest.events);
+    if (!event) continue;
+    if (dest.kind !== "person") channels.push(sendChannel(dest, compose(event)));
+    else if (dest.email) addDirect(dest.email, event, dest.id);
+  }
+
+  const problems = await Promise.all(
+    Array.from(direct.values(), async ({ email, event, people }) => {
+      const problem = await sendDirect(settings, email, compose(event));
+      for (const id of people) await storage.updateNotificationDestination(id, outcome(problem));
+      return problem;
     }),
   );
+  if (problems.length) await recordDirect(company.id, problems.find((p) => p !== null) ?? null);
+  await Promise.all(channels);
+}
+
+const aboutDeposit = (rec: ReconciliationWithVendorChecks): Subject => ({
+  companyId: rec.companyId!,
+  storeId: rec.storeId,
+  storeName: rec.storeName,
+  day: (zone) => businessDay(rec.submittedAt ?? rec.createdAt, zone),
+});
+
+const employeeOf = (rec: ReconciliationWithVendorChecks) => clean(rec.userName ?? "unknown");
+
+async function loadDeposit(id: number) {
+  const rec = await storage.getReconciliation(id);
+  return rec?.companyId ? rec : undefined;
 }
 
 /** An employee submitted their end-of-day close. */
 export async function notifyCloseSubmitted(reconciliationId: number): Promise<void> {
-  const rec = await storage.getReconciliation(reconciliationId);
+  const rec = await loadDeposit(reconciliationId);
   if (!rec) return;
   const difference = parseFloat(String(rec.difference ?? 0));
 
-  const happened: NotificationEvent[] = ["verify_needed"];
-  if (rec.needsReview) happened.push("count_off");
-  if (rec.vendorChecks.length) happened.push("vendor_check");
-
-  const store = clean(rec.storeName ?? "A store");
-  await broadcast(rec, happened, (events) => {
-    const lines = [`Submitted by ${clean(rec.userName ?? "unknown")}.`];
-    // Deliberately no expected or deposit totals: the morning bag count has to stay blind.
-    if (events.includes("count_off")) {
-      lines.push(
+  // One message per close: "count is off" takes the place of "ready to verify" when it applies.
+  // Neither is offered the expected or deposit totals: the morning bag count has to stay blind.
+  await broadcast(
+    aboutDeposit(rec),
+    (ticked) => {
+      if (rec.needsReview && ticked.includes("count_off")) return "count_off";
+      return ticked.includes("verify_needed") ? "verify_needed" : undefined;
+    },
+    {
+      employee: employeeOf(rec),
+      short_over:
         Math.abs(difference) >= 0.005
-          ? `Count is ${difference < 0 ? "SHORT" : "OVER"} by ${money(difference)}.`
-          : "The close was flagged for review.",
-      );
-      if (rec.checkMismatchOverride) lines.push("Check sales didn't match the checks entered (submitted anyway).");
-    }
-    if (events.includes("vendor_check")) {
-      for (const v of rec.vendorChecks.slice(0, 10)) {
-        lines.push(`Vendor check: ${clean(v.name)} #${clean(v.checkNumber)}, ${money(parseFloat(String(v.amount)))}`);
-      }
-      if (rec.vendorChecks.length > 10) lines.push(`…and ${rec.vendorChecks.length - 10} more vendor checks.`);
-    }
-    return { title: `${store}: deposit ready to verify`, lines };
+          ? `${difference < 0 ? "SHORT" : "OVER"} by ${money(difference)}`
+          : "matching, but flagged for review",
+      check_warning: rec.checkMismatchOverride ? "Check sales didn't match the checks entered (submitted anyway)." : "",
+    },
+  );
+
+  // A heads-up (for a bookkeeper, say) that the deposit holds money the shop system doesn't know about.
+  if (!rec.vendorChecks.length) return;
+  const list = rec.vendorChecks
+    .slice(0, 10)
+    .map((v) => `${clean(v.name)} #${clean(v.checkNumber)}, ${money(parseFloat(String(v.amount)))}`);
+  if (rec.vendorChecks.length > 10) list.push(`…and ${rec.vendorChecks.length - 10} more.`);
+  await broadcast(aboutDeposit(rec), only("vendor_check"), {
+    employee: employeeOf(rec),
+    vendor_list: list.join("\n"),
+    vendor_total: money(rec.vendorCheckTotal),
   });
+}
+
+/** A manager's morning count matched. */
+export async function notifyVerified(reconciliationId: number, verifiedBy: string): Promise<void> {
+  const rec = await loadDeposit(reconciliationId);
+  if (!rec) return;
+  await broadcast(aboutDeposit(rec), only("verified"), { employee: employeeOf(rec), verifier: clean(verifiedBy) });
 }
 
 /** A manager counted the deposit bag twice and it still didn't match. */
 export async function notifyDepositOff(reconciliationId: number, expected: number, counted: number, verifiedBy: string, note: string) {
-  const rec = await storage.getReconciliation(reconciliationId);
+  const rec = await loadDeposit(reconciliationId);
   if (!rec) return;
-  const store = clean(rec.storeName ?? "A store");
   const difference = counted - expected;
-  await broadcast(rec, ["deposit_off"], () => ({
-    title: `${store}: deposit is OFF`,
-    lines: [
-      `Verified by ${clean(verifiedBy)}. Close submitted by ${clean(rec.userName ?? "unknown")}.`,
-      `Expected ${money(expected)}, counted ${money(counted)} (${difference < 0 ? "short" : "over"} ${money(difference)}).`,
-      `Note: ${clean(note)}`,
-    ],
-  }));
+  await broadcast(aboutDeposit(rec), only("deposit_off"), {
+    employee: employeeOf(rec),
+    verifier: clean(verifiedBy),
+    expected: money(expected),
+    counted: money(counted),
+    difference: `${difference < 0 ? "short" : "over"} ${money(difference)}`,
+    note: clean(note),
+  });
+}
+
+/** A deposit is still waiting at one of the follow-up times. */
+export async function notifyFollowUp(event: "reminder" | "overdue", rec: ReconciliationWithVendorChecks): Promise<void> {
+  await broadcast(aboutDeposit(rec), only(event), { employee: employeeOf(rec) });
+}
+
+/** A store was open and nobody submitted a close. */
+export async function notifyNoClose(store: Store, day: number): Promise<void> {
+  if (!store.companyId) return;
+  await broadcast({ companyId: store.companyId, storeId: store.id, storeName: store.name, day: () => day }, only("no_close"));
 }
 
 /** Runs a notification in the background; a failure is logged and never reaches the person using the app. */

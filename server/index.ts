@@ -2,6 +2,7 @@ import express, { type Request, Response, NextFunction } from "express";
 import { registerRoutes } from "./routes";
 import { setupVite, serveStatic, log } from "./vite";
 import { bootstrapAdmin } from "./bootstrap";
+import { startFollowUps } from "./followUps";
 
 const app = express();
 app.use(express.json({ limit: "4mb" }));
@@ -68,5 +69,6 @@ app.use((req, res, next) => {
     host: "0.0.0.0",
   }, () => {
     log(`serving on port ${port}`);
+    startFollowUps();
   });
 })();

@@ -200,7 +200,7 @@ export default function Dashboard() {
     switch (currentStep) {
       case 'sales': return 'Step 1: Enter Sales Data';
       case 'counting': return 'Step 2: Count Cash Drawer';
-      case 'results': return 'Step 3: Receipt';
+      case 'results': return 'Step 3: Done';
     }
   };
 
@@ -272,7 +272,7 @@ export default function Dashboard() {
             {[
               { n: 1, label: 'Sales Data', step: 'sales' as Step },
               { n: 2, label: 'Cash Count', step: 'counting' as Step },
-              { n: 3, label: 'Receipt', step: 'results' as Step },
+              { n: 3, label: 'Done', step: 'results' as Step },
             ].map(({ n, label, step }, i) => {
               const order: Step[] = ['sales', 'counting', 'results'];
               const done = order.indexOf(currentStep) > i;
@@ -425,12 +425,6 @@ export default function Dashboard() {
               cashForDeposit={cashForDeposit}
               checkData={checkData}
               vendorChecks={filledVendorChecks(vendorChecks)}
-              employeeName={user?.name ?? ''}
-              storeName={store?.name ?? ''}
-              companyName={company?.name}
-              reconciliationId={reconciliationId}
-              notes={salesData.notes}
-              onPrintReceipt={() => window.print()}
             />
 
             <div className="flex justify-center mt-8">

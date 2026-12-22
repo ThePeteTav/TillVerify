@@ -8,7 +8,8 @@ import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Download, FileText } from "lucide-react";
+import { Download, Eye, Lock } from "lucide-react";
+import ReportDialog from "./ReportDialog";
 import {
   type ReconciliationRow,
   type StoreRow,
@@ -33,6 +34,7 @@ export default function ReportsTab({ companyId, companyName }: { companyId: numb
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [downloading, setDownloading] = useState(false);
+  const [viewing, setViewing] = useState<ReconciliationRow | null>(null);
 
   const { data: stores = [] } = useQuery<StoreRow[]>({ queryKey: [withCompany("/api/stores", companyId)] });
 
@@ -96,7 +98,10 @@ export default function ReportsTab({ companyId, companyName }: { companyId: numb
             {downloading ? "Preparing..." : "Export to Excel"}
           </Button>
         </div>
-        <p className="text-xs text-muted-foreground">The Excel file has one tab for each store.</p>
+        <p className="text-xs text-muted-foreground">
+          The Excel file has one tab for each store.
+          {rows.some((r) => r.locked) && " Deposits still waiting to be verified are locked and left out of your export."}
+        </p>
 
         {isLoading ? (
           <p className="text-muted-foreground">Loading...</p>
@@ -111,7 +116,7 @@ export default function ReportsTab({ companyId, companyName }: { companyId: numb
                 <TableHead>Off vs POS</TableHead>
                 <TableHead>Vendor Checks</TableHead>
                 <TableHead>Morning Check</TableHead>
-                <TableHead className="text-right">PDF</TableHead>
+                <TableHead className="text-right">Report</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -122,15 +127,23 @@ export default function ReportsTab({ companyId, companyName }: { companyId: numb
                     <TableCell>{new Date(r.createdAt).toLocaleDateString()}</TableCell>
                     <TableCell>{r.storeName ?? "—"}</TableCell>
                     <TableCell>{r.userName}</TableCell>
-                    <TableCell>{money(Number(r.cashCount) - Number(r.startingCash))}</TableCell>
+                    <TableCell>{r.locked ? <span className="text-muted-foreground">Locked</span> : money(Number(r.cashCount) - Number(r.startingCash))}</TableCell>
                     <TableCell>
                       {r.needsReview ? <Badge variant="destructive">{diff === 0 ? "Check override" : money(diff)}</Badge> : <span className="text-muted-foreground">OK</span>}
                     </TableCell>
                     <TableCell>{r.vendorChecks.length > 0 ? `${money(r.vendorCheckTotal)} (${r.vendorChecks.length})` : "—"}</TableCell>
                     <TableCell><VerificationBadge status={r.verificationStatus} /></TableCell>
                     <TableCell className="text-right">
-                      <Button variant="ghost" size="icon" onClick={() => downloadPdf(r.id)} data-testid={`button-pdf-${r.id}`}>
-                        <FileText className="h-4 w-4" />
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => setViewing(r)}
+                        disabled={r.locked}
+                        title={r.locked ? "Unlocks once the deposit has been verified" : undefined}
+                        data-testid={`button-view-${r.id}`}
+                      >
+                        {r.locked ? <Lock className="h-4 w-4 mr-2" /> : <Eye className="h-4 w-4 mr-2" />}
+                        {r.locked ? "Locked" : "View"}
                       </Button>
                     </TableCell>
                   </TableRow>
@@ -143,6 +156,7 @@ export default function ReportsTab({ companyId, companyName }: { companyId: numb
           </Table>
         )}
       </CardContent>
+      <ReportDialog report={viewing} onClose={() => setViewing(null)} onDownload={downloadPdf} />
     </Card>
   );
 }

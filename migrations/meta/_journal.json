@@ -43,6 +43,13 @@
       "when": 1797950532733,
       "tag": "0005_notifications",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1797954456304,
+      "tag": "0006_notification_recipients",
+      "breakpoints": true
     }
   ]
 }

@@ -5,6 +5,11 @@ import {
 } from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod";
+import {
+  NOTIFICATION_EVENTS, TITLE_MAX, BODY_MAX, unknownFields, type MessageTemplates,
+} from "./notificationTemplates";
+
+export { NOTIFICATION_EVENTS, type NotificationEvent } from "./notificationTemplates";
 
 export const sessions = pgTable(
   "sessions",
@@ -36,6 +41,7 @@ export const stores = pgTable("stores", {
   tolerance: decimal("tolerance", { precision: 10, scale: 2 }).notNull().default('5.00'),
   requireManagerApproval: boolean("require_manager_approval").notNull().default(true),
   googleSheetId: text("google_sheet_id"),
+  openDays: jsonb("open_days").$type<number[]>().notNull().default(sql`'[1,2,3,4,5]'::jsonb`), // 0 = Sunday
   createdAt: timestamp("created_at").defaultNow(),
 }, (t) => [unique("stores_company_name_unique").on(t.companyId, t.name)]);
 
@@ -45,6 +51,7 @@ export const employees = pgTable("employees", {
   loginId: varchar("login_id").notNull(),
   storeId: integer("store_id"), // DEPRECATED: replaced by employee_stores; kept so no column is dropped
   name: varchar("name").notNull(),
+  email: varchar("email"), // work email, for Teams direct messages
   pinHash: varchar("pin_hash").notNull(),
   // 'employee' | 'manager' | 'company_admin' | 'admin' (admin = platform owner)
   role: text("role").notNull().default('employee'),
@@ -68,23 +75,50 @@ export const employeeCompanies = pgTable("employee_companies", {
   companyId: integer("company_id").notNull(),
 }, (t) => [primaryKey({ columns: [t.employeeId, t.companyId] })]);
 
-// Where a company's notifications go (a Teams chat/channel or a Slack channel).
-// The webhook link is a secret (anyone holding it can post there), so it is stored encrypted.
+// Who a company's notifications go to, besides each store's own managers: a Teams chat/channel or
+// Slack channel (a webhook link) or one person (their email, for a Teams direct message).
+// Webhook links are secrets (anyone holding one can post there), so they are stored encrypted.
 export const notificationDestinations = pgTable("notification_destinations", {
   id: serial("id").primaryKey(),
   companyId: integer("company_id").notNull(),
   name: varchar("name").notNull(),
-  kind: text("kind").notNull(), // 'teams' | 'slack'
-  webhook: text("webhook").notNull(), // encrypted
-  webhookHint: varchar("webhook_hint").notNull(), // shown on screen instead of the link
+  kind: text("kind").notNull(), // 'teams' | 'slack' | 'person'
+  webhook: text("webhook"), // encrypted; channels only
+  webhookHint: varchar("webhook_hint"), // shown on screen instead of the link
+  email: varchar("email"), // people only
   events: jsonb("events").$type<string[]>().notNull(),
   storeIds: jsonb("store_ids").$type<number[]>().notNull().default(sql`'[]'::jsonb`), // empty = all stores
-  includeAmounts: boolean("include_amounts").notNull().default(false),
+  includeAmounts: boolean("include_amounts").notNull().default(false), // no longer used; kept so nothing is dropped
   enabled: boolean("enabled").notNull().default(true),
   lastSentAt: timestamp("last_sent_at"),
   lastError: text("last_error"),
   createdAt: timestamp("created_at").defaultNow(),
 }, (t) => [index("notification_destinations_company_idx").on(t.companyId)]);
+
+// One row per company: the Teams direct-message link, timing, wording, and what store managers get.
+export const notificationSettings = pgTable("notification_settings", {
+  companyId: integer("company_id").primaryKey(),
+  dmService: text("dm_service").notNull().default("teams"), // 'teams' | 'slack': how direct messages go out
+  dmWebhook: text("dm_webhook"), // encrypted Teams flow link
+  dmWebhookHint: varchar("dm_webhook_hint"),
+  slackToken: text("slack_token"), // encrypted Slack bot token
+  slackTokenHint: varchar("slack_token_hint"),
+  timeZone: varchar("time_zone").notNull().default("America/Chicago"),
+  reminderTime: varchar("reminder_time").notNull().default("10:00"),
+  overdueTime: varchar("overdue_time").notNull().default("17:00"),
+  closeByTime: varchar("close_by_time").notNull().default("20:00"),
+  managerEvents: jsonb("manager_events").$type<string[]>().notNull()
+    .default(sql`'["verify_needed","count_off","reminder","deposit_off"]'::jsonb`),
+  templates: jsonb("templates").$type<MessageTemplates>().notNull().default(sql`'{}'::jsonb`), // missing = default wording
+  dmLastSentAt: timestamp("dm_last_sent_at"),
+  dmLastError: text("dm_last_error"),
+});
+
+// Remembers which timed messages have gone out, so a restart never sends one twice.
+export const notificationLog = pgTable("notification_log", {
+  key: text("key").primaryKey(),
+  createdAt: timestamp("created_at").defaultNow(),
+});
 
 // Which stores an employee or manager works at (many-to-many).
 export const employeeStores = pgTable("employee_stores", {
@@ -196,11 +230,13 @@ export function credentialProblem(role: string, value: string): string | null {
 // Which rule applies depends on the role, so the routes check it with credentialProblem().
 const pinSchema = z.string().min(1).max(PASSWORD_MAX_LENGTH);
 const assignableRole = z.enum(['employee', 'manager', 'company_admin']);
+const workEmail = z.union([z.literal(""), z.string().trim().email("That doesn't look like an email address").max(200)]);
 
 export const insertEmployeeSchema = z.object({
   companyId: z.number().int().optional(), // platform owner must say which company
   loginId: loginIdSchema,
   name: z.string().min(1),
+  email: workEmail.optional(), // Company Admins and the owner only
   role: assignableRole.default('employee'),
   storeIds: z.array(z.number().int()).default([]),
   extraCompanyIds: z.array(z.number().int()).default([]), // platform owner only; Company Admins only
@@ -211,6 +247,7 @@ export const insertEmployeeSchema = z.object({
 export const updateEmployeeSchema = z.object({
   loginId: loginIdSchema.optional(),
   name: z.string().min(1).optional(),
+  email: workEmail.optional(),
   role: assignableRole.optional(),
   storeIds: z.array(z.number().int()).optional(),
   extraCompanyIds: z.array(z.number().int()).optional(), // platform owner only
@@ -231,6 +268,7 @@ export const storeSchema = z.object({
   tolerance: money,
   requireManagerApproval: z.boolean(),
   googleSheetId: z.string().nullable().optional(),
+  openDays: z.array(z.number().int().min(0).max(6)).optional(),
 });
 
 const hexColor = z.string().regex(/^#[0-9a-fA-F]{6}$/, "Color must look like #1e5fb4");
@@ -245,18 +283,55 @@ export const companyBrandingSchema = z.object({
   primaryColor: hexColor.optional(),
 });
 
-export const NOTIFICATION_EVENTS = ['verify_needed', 'count_off', 'deposit_off', 'vendor_check'] as const;
-export type NotificationEvent = (typeof NOTIFICATION_EVENTS)[number];
+const messageTemplate = z.object({
+  title: z.string().trim().min(1, "Every message needs a title").max(TITLE_MAX),
+  body: z.string().max(BODY_MAX, "That message is too long"),
+});
+
+const messageTemplates = z
+  .record(z.enum(NOTIFICATION_EVENTS), messageTemplate)
+  .superRefine((templates, ctx) => {
+    for (const event of NOTIFICATION_EVENTS) {
+      const template = templates[event];
+      const unknown = template ? unknownFields(event, template) : [];
+      if (unknown.length) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: `{${unknown[0]}} can't be used in this message` });
+      }
+    }
+  });
 
 export const notificationSchema = z.object({
   companyId: z.number().int().optional(), // platform owner must say which company
   name: z.string().trim().min(1, "Give it a name").max(60),
-  kind: z.enum(['teams', 'slack']),
-  webhookUrl: z.string().trim().max(2000).optional(), // required when adding; blank keeps the current one
-  events: z.array(z.enum(NOTIFICATION_EVENTS)).min(1, "Pick at least one thing to be notified about"),
+  kind: z.enum(['teams', 'slack', 'person']),
+  webhookUrl: z.string().trim().max(2000).optional(), // channels: required when adding; blank keeps the current one
+  email: workEmail.optional(), // people
+  events: z.array(z.enum(NOTIFICATION_EVENTS)).optional(), // left out keeps the current ticks
   storeIds: z.array(z.number().int()).default([]),
-  includeAmounts: z.boolean().default(false),
   enabled: z.boolean().default(true),
+});
+
+const clockTime = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Enter a time like 17:00");
+const timeZoneName = z.string().max(64).refine((zone) => {
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: zone });
+    return true;
+  } catch {
+    return false;
+  }
+}, "Unknown time zone");
+
+export const notificationSettingsSchema = z.object({
+  companyId: z.number().int().optional(),
+  dmService: z.enum(['teams', 'slack']).optional(),
+  dmWebhookUrl: z.string().trim().max(2000).nullable().optional(), // null removes it
+  slackToken: z.string().trim().max(300).nullable().optional(), // null removes it
+  timeZone: timeZoneName.optional(),
+  reminderTime: clockTime.optional(),
+  overdueTime: clockTime.optional(),
+  closeByTime: clockTime.optional(),
+  managerEvents: z.array(z.enum(NOTIFICATION_EVENTS)).optional(),
+  templates: messageTemplates.optional(),
 });
 
 export const vendorCheckSchema = z.object({
@@ -294,6 +369,7 @@ export type StoreInput = z.infer<typeof storeSchema>;
 export type Employee = typeof employees.$inferSelect;
 export type PublicEmployee = Omit<Employee, 'pinHash' | 'totpSecret' | 'totpLastStep' | 'recoveryCodes'>;
 export type NotificationDestination = typeof notificationDestinations.$inferSelect;
+export type NotificationSettings = typeof notificationSettings.$inferSelect;
 export type InsertEmployee = z.infer<typeof insertEmployeeSchema>;
 export type UpdateEmployee = z.infer<typeof updateEmployeeSchema>;
 export type VendorCheck = typeof vendorChecks.$inferSelect;
