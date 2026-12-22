@@ -31,6 +31,9 @@ export default function EmployeesTab({ companyId }: { companyId: number | null }
   const isOwner = user?.role === "admin";
   // Only the platform owner can send a Company Admin into other companies, so only they need the list.
   const { data: allCompanies = [] } = useQuery<Company[]>({ queryKey: ["/api/companies"], enabled: isOwner });
+  // Company Admins from another company who were assigned here show up too, but belong to their own company.
+  const viewCompanyId = companyId ?? user?.company?.id ?? null;
+  const isVisiting = (e: EmployeeRow) => e.companyId !== null && viewCompanyId !== null && e.companyId !== viewCompanyId;
   const isManager = user?.role === "manager";
   // Managers can only add regular employees; company admins and the owner can add any role.
   const roleChoices: Role[] = isManager ? ["employee"] : ["employee", "manager", "company_admin"];
@@ -144,7 +147,10 @@ export default function EmployeesTab({ companyId }: { companyId: number | null }
               {employees.map((e) => (
                 <TableRow key={e.id} data-testid={`row-employee-${e.loginId}`}>
                   <TableCell className="font-mono">{e.loginId}</TableCell>
-                  <TableCell>{e.name}</TableCell>
+                  <TableCell>
+                    {e.name}
+                    {isVisiting(e) && <div className="text-xs text-muted-foreground">Visiting from {e.companyName ?? "another company"}</div>}
+                  </TableCell>
                   <TableCell><Badge variant="secondary">{ROLE_LABELS[e.role]}</Badge></TableCell>
                   <TableCell>
                     {e.role === "company_admin" || e.role === "admin"
@@ -156,10 +162,12 @@ export default function EmployeesTab({ companyId }: { companyId: number | null }
                   </TableCell>
                   <TableCell>{e.active ? "Active" : <span className="text-muted-foreground">Inactive</span>}</TableCell>
                   <TableCell className="text-right space-x-1">
-                    <Button variant="ghost" size="icon" onClick={() => startEdit(e)} data-testid={`button-edit-employee-${e.loginId}`}>
-                      <Pencil className="h-4 w-4" />
-                    </Button>
-                    {e.id !== user?.id && e.role !== "admin" && (
+                    {(!isVisiting(e) || isOwner) && (
+                      <Button variant="ghost" size="icon" onClick={() => startEdit(e)} data-testid={`button-edit-employee-${e.loginId}`}>
+                        <Pencil className="h-4 w-4" />
+                      </Button>
+                    )}
+                    {e.id !== user?.id && e.role !== "admin" && !isVisiting(e) && (
                       <Button
                         variant="ghost"
                         size="icon"

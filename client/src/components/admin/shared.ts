@@ -27,6 +27,7 @@ export interface EmployeeRow {
   active: boolean;
   totpEnabled: boolean;
   companyId: number | null;
+  companyName: string | null; // the company they belong to
   stores: { id: number; name: string }[];
   // Other companies a Company Admin was assigned to (besides their own).
   extraCompanyIds: number[];

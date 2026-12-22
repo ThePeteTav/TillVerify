@@ -208,11 +208,23 @@ export class DatabaseStorage {
     }));
   }
 
-  /** companyId limits to one company; storeIds limits to people assigned to at least one of those stores. */
+  /**
+   * companyId limits to one company (including Company Admins from other companies who were assigned to it,
+   * so nobody with access is hidden); storeIds limits to people assigned to at least one of those stores.
+   */
   async getAllEmployees(filter: { companyId?: number; storeIds?: number[] } = {}): Promise<EmployeeView[]> {
     if (filter.storeIds && filter.storeIds.length === 0) return [];
     const conditions = [];
-    if (filter.companyId !== undefined) conditions.push(eq(employees.companyId, filter.companyId));
+    if (filter.companyId !== undefined) {
+      conditions.push(
+        filter.storeIds
+          ? eq(employees.companyId, filter.companyId)
+          : or(
+              eq(employees.companyId, filter.companyId),
+              inArray(employees.id, db.select({ id: employeeCompanies.employeeId }).from(employeeCompanies).where(eq(employeeCompanies.companyId, filter.companyId))),
+            ),
+      );
+    }
     if (filter.storeIds) {
       const linked = await db
         .selectDistinct({ id: employeeStores.employeeId })
