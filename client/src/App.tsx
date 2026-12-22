@@ -16,12 +16,13 @@ import AdminPanel from "@/components/AdminPanel";
 import ChangeCredentialDialog from "@/components/ChangeCredentialDialog";
 import CompanySwitcher from "@/components/CompanySwitcher";
 import ReviewLink from "@/components/ReviewLink";
+import TwoFactorSettings from "@/components/TwoFactorSettings";
 
 function AdminRoute() {
   const { user } = useAuth();
   const logout = useLogout();
   const role = user?.role;
-  const isElevated = role === "admin" || role === "company_admin" || role === "manager";
+  const isElevated = role === "admin" || role === "owner" || role === "company_admin" || role === "manager";
 
   if (!isElevated) {
     return <NotFound />;
@@ -57,6 +58,27 @@ function AdminRoute() {
   );
 }
 
+// A company Owner can change everything in the company, so two-step login is set up before anything else.
+function OwnerSetup() {
+  const logout = useLogout();
+  return (
+    <div className="min-h-screen bg-background flex items-center justify-center p-4">
+      <div className="w-full max-w-md border rounded-lg bg-card p-6 space-y-4" data-testid="owner-two-step">
+        <h1 className="text-xl font-bold">One more step</h1>
+        <p className="text-sm text-muted-foreground">
+          As the Owner, turn on two-step login before you continue. If someone else chose your password, change it under
+          Security once you're in.
+        </p>
+        <TwoFactorSettings refreshOnSaved />
+        <Button variant="outline" onClick={logout}>
+          <LogOut className="h-4 w-4 mr-2" />
+          Logout
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 function Router() {
   const { user, isAuthenticated, isLoading } = useAuth();
 
@@ -81,6 +103,8 @@ function Router() {
       </Switch>
     );
   }
+
+  if (user?.role === "owner" && !user.twoFactorEnabled) return <OwnerSetup />;
 
   const isOwner = user?.role === "admin";
   return (

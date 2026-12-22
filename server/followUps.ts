@@ -28,6 +28,8 @@ async function followUpCompany(companyId: number, now: Date) {
   if (wanted("reminder") || wanted("overdue")) {
     const pending = await storage.getReconciliations({ companyId, pendingReview: true, limit: 1000 });
     for (const rec of pending) {
+      // Nothing to chase once it's counted, or while a void is being decided.
+      if (rec.voidStatus !== "none" || !["pending", "awaiting_approval"].includes(rec.verificationStatus)) continue;
       const store = stores.find((s) => s.id === rec.storeId);
       if (!store?.requireManagerApproval) continue;
       const due = nextOpenDay(businessDay(rec.submittedAt ?? rec.createdAt, zone), store.openDays);

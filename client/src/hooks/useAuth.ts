@@ -1,7 +1,8 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiRequest, getQueryFn } from "@/lib/queryClient";
+import type { Role } from "@shared/roles";
 
-export type Role = "employee" | "manager" | "company_admin" | "admin";
+export type { Role };
 
 export interface CompanyBrand {
   id: number;

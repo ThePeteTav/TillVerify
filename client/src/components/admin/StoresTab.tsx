@@ -11,6 +11,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Pencil, Plus, Trash2 } from "lucide-react";
+import { isCompanyLevel } from "@shared/roles";
 import { type StoreRow, cleanError, money, withCompany } from "./shared";
 
 const EMPTY = { name: "", startingCash: "", tolerance: "", requireManagerApproval: true, googleSheetId: "", openDays: [1, 2, 3, 4, 5] };
@@ -25,7 +26,7 @@ export default function StoresTab({ companyId }: { companyId: number | null }) {
 
   // Stores are what a company pays for, so only the platform owner adds or removes them.
   const isOwner = user?.role === "admin";
-  const canEdit = user?.role === "admin" || user?.role === "company_admin";
+  const canEdit = isCompanyLevel(user?.role ?? "");
 
   const storesKey = withCompany("/api/stores", companyId);
   const { data: stores = [], isLoading } = useQuery<StoreRow[]>({ queryKey: [storesKey] });

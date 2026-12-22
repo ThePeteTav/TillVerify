@@ -8,7 +8,10 @@ import {
   updateEmployeeSchema,
   storeSchema,
   companySchema,
+  newCompanySchema,
   companyBrandingSchema,
+  voidSchema,
+  voidDecisionSchema,
   vendorCheckSchema,
   verifySchema, approveSchema,
   notificationSchema,
@@ -17,20 +20,20 @@ import {
   type NotificationDestination,
   type NotificationSettings,
   type ReconciliationWithVendorChecks,
-  credentialProblem,
 } from "@shared/schema";
+import { credentialProblem, isCompanyLevel, isOwnerLevel, manageableRoles, seesWholeCompany } from "@shared/roles";
 import { setupAuth, isAuthenticated, requireRole, publicCompany } from "./auth";
 import { generateReconciliationPDF, generateStoreWorkbook } from "./reportGenerator";
 import { submitToGoogleSheets } from "./googleSheets";
 import {
   webhookProblem, slackTokenProblem, sealWebhook, sealDmLink, sealSlackToken, sendTest, sendTestDirect,
-  notifyCloseSubmitted, notifyApproved, notifyDepositOff, inBackground,
+  notifyCloseSubmitted, notifyApproved, notifyDepositOff, notifyVoid, inBackground,
 } from "./notifications";
 import { closerTotal, finalDeposit, tmSales } from "@shared/deposit";
 
 const PLATFORM = ["admin"]; // the platform owner (you)
-const COMPANY_LEVEL = ["admin", "company_admin"];
-const STAFF_ADMINS = ["admin", "company_admin", "manager"];
+const COMPANY_LEVEL = ["admin", "owner", "company_admin"];
+const STAFF_ADMINS = ["admin", "owner", "company_admin", "manager"];
 
 const cents = (n: number) => Math.round(n * 100) / 100;
 const num = (v: unknown) => {
@@ -58,14 +61,14 @@ function companyScope(employee: Employee, requested: unknown): number | undefine
 
 // Managers (and employees) only see the stores they are assigned to.
 async function storeScope(employee: Employee): Promise<number[] | undefined> {
-  if (employee.role === "admin" || employee.role === "company_admin") return undefined;
+  if (isCompanyLevel(employee.role)) return undefined;
   return storage.getEmployeeStoreIds(employee.id);
 }
 
 async function canSeeReconciliation(employee: Employee, rec: ReconciliationWithVendorChecks): Promise<boolean> {
   if (rec.userId === employee.id) return true;
   if (employee.role === "admin") return true;
-  if (employee.role === "company_admin") return rec.companyId === employee.companyId;
+  if (seesWholeCompany(employee.role)) return rec.companyId === employee.companyId;
   if (employee.role === "manager") {
     const mine = await storage.getEmployeeStoreIds(employee.id);
     return !!rec.storeId && mine.includes(rec.storeId);
@@ -85,10 +88,12 @@ function lockFor(employee: Employee, rec: ReconciliationWithVendorChecks) {
   const {
     id, storeId, storeName, companyId, userName, createdAt, submittedAt, isSubmitted,
     difference, needsReview, checkMismatchOverride, verificationStatus, vendorChecks, vendorCheckTotal,
+    voidStatus, voidRequestedBy, voidLog,
   } = rec;
   return {
     id, storeId, storeName, companyId, userName, createdAt, submittedAt, isSubmitted,
     difference, needsReview, checkMismatchOverride, verificationStatus, vendorChecks, vendorCheckTotal,
+    voidStatus, voidRequestedBy, voidLog,
     locked: true,
   };
 }
@@ -101,6 +106,7 @@ function redactForStaff<T extends ReconciliationWithVendorChecks>(rec: T) {
     verificationStatus, verifiedAt, verifiedBy, verifiedByName,
     verifyCount1, verifyCount2, verificationNote,
     approvedAt, approvedBy, approvedByName, approvedAmount, approvalReason, approvalNote, changeLog,
+    voidStatus, voidRequestedBy, voidLog,
     ...safe
   } = rec;
   return safe;
@@ -110,6 +116,13 @@ const logoField = z
   .string()
   .max(3_000_000, "That logo file is too large")
   .refine((v) => /^data:image\/(png|jpe?g|webp|gif);base64,/.test(v), "Logo must be a PNG, JPG, WEBP or GIF image");
+
+// A voided close, or one waiting on a void decision, can't be submitted, counted or approved.
+function voidBlock(rec: ReconciliationWithVendorChecks): string | null {
+  if (rec.voidStatus === "voided") return "This close was voided.";
+  if (rec.voidStatus === "requested") return "A void is waiting for a decision on this close.";
+  return null;
+}
 
 const companyUpdateSchema = z.object({
   name: companySchema.shape.name.optional(),
@@ -147,13 +160,26 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.post("/api/companies", isAuthenticated, requireRole(PLATFORM), async (req, res) => {
     try {
-      res.status(201).json(publicCompany(await storage.createCompany(companySchema.parse(req.body))));
+      const { owner, ...company } = newCompanySchema.parse(req.body);
+      const problem = owner && credentialProblem("owner", owner.pin);
+      if (problem) return res.status(400).json({ error: problem });
+
+      const created = await storage.createCompany(company);
+      if (owner) {
+        try {
+          await storage.createEmployee({ ...owner, companyId: created.id, role: "owner", storeIds: [] });
+        } catch (error) {
+          await storage.deleteCompany(created.id); // all or nothing
+          throw error;
+        }
+      }
+      res.status(201).json(publicCompany(created));
     } catch (error: any) {
       res.status(400).json({ error: errorMessage(error) });
     }
   });
 
-  // Platform owner: name, link, logo, color. Company admin: logo and color of their own company only.
+  // Platform owner and Company Owner: name, link, logo, color. Company admin: logo and color only.
   app.put("/api/companies/:id", isAuthenticated, requireRole(COMPANY_LEVEL), async (req: any, res) => {
     try {
       const emp: Employee = req.employee;
@@ -164,7 +190,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const patch: Record<string, unknown> = {};
       if (body.logo !== undefined) patch.logo = body.logo;
       if (body.primaryColor !== undefined) patch.primaryColor = body.primaryColor;
-      if (emp.role === "admin") {
+      if (isOwnerLevel(emp.role)) {
         if (body.name !== undefined) patch.name = body.name;
         if (body.slug !== undefined) patch.slug = body.slug;
       }
@@ -248,11 +274,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // --- Employee management ---
-  // Platform owner: anyone, any company. Company admin: anyone in their company.
-  // Manager: only regular employees who share one of their stores.
+  // Platform owner: anyone, any company. Company Owner: Company Admins, managers and employees.
+  // Company Admin: managers and employees. Manager: regular employees who share one of their stores.
 
   async function checkStoreAssignment(actor: Employee, companyId: number, role: string, storeIds: number[]): Promise<string | null> {
-    if (role === "company_admin") return null; // sees every store in the company anyway
+    if (seesWholeCompany(role)) return null; // sees every store in the company anyway
     if (storeIds.length === 0) return "Pick at least one store.";
     const companyStores = await storage.getStores({ companyId });
     const valid = new Set(companyStores.map((s) => s.id));
@@ -271,6 +297,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
     for (const id of ids) {
       if (id === homeCompanyId) return "That is already this person's own company.";
       if (!(await storage.getCompany(id))) return "One of those companies doesn't exist.";
+    }
+    return null;
+  }
+
+  // Each company has one Owner, though one person can own several.
+  async function ownerTaken(companyIds: number[], exceptId?: string): Promise<string | null> {
+    for (const id of companyIds) {
+      const owner = await storage.getCompanyOwner(id);
+      if (owner && owner.id !== exceptId) {
+        return `${(await storage.getCompany(id))?.name ?? "That company"} already has an Owner (${owner.name}). Change their role first.`;
+      }
     }
     return null;
   }
@@ -299,8 +336,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const actor: Employee = req.employee;
       const body = insertEmployeeSchema.parse(req.body);
 
-      if (actor.role === "manager" && body.role !== "employee") {
-        return res.status(403).json({ error: "Managers can only add regular employees." });
+      if (!manageableRoles(actor.role).includes(body.role)) {
+        return res.status(403).json({ error: "You aren't allowed to add someone with that role." });
       }
       // Work emails decide who receives messages, so managers can't set them.
       if (actor.role === "manager" && body.email) {
@@ -312,17 +349,21 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!companyId || !(await storage.getCompany(companyId))) {
         return res.status(400).json({ error: "Pick which company this person works for." });
       }
-      const storeIds = body.role === "company_admin" ? [] : Array.from(new Set(body.storeIds));
+      const storeIds = seesWholeCompany(body.role) ? [] : Array.from(new Set(body.storeIds));
       const problem = await checkStoreAssignment(actor, companyId, body.role, storeIds);
       if (problem) return res.status(400).json({ error: problem });
 
-      // Working in several companies: only the platform owner can assign it, and only for Company Admins.
+      // Working in several companies: only the platform owner can assign it, and only for Owners and Company Admins.
       const extraCompanyIds = Array.from(new Set(body.extraCompanyIds));
       if (extraCompanyIds.length) {
         if (actor.role !== "admin") return res.status(403).json({ error: "Only the platform owner can assign other companies." });
-        if (body.role !== "company_admin") return res.status(400).json({ error: "Only Company Admins can work in more than one company." });
+        if (!seesWholeCompany(body.role)) return res.status(400).json({ error: "Only Owners and Company Admins can work in more than one company." });
         const extraProblem = await checkExtraCompanies(companyId, extraCompanyIds);
         if (extraProblem) return res.status(400).json({ error: extraProblem });
+      }
+      if (body.role === "owner") {
+        const taken = await ownerTaken([companyId, ...extraCompanyIds]);
+        if (taken) return res.status(400).json({ error: taken });
       }
       const idProblem = await checkLoginFree([companyId, ...extraCompanyIds], body.loginId);
       if (idProblem) return res.status(400).json({ error: idProblem });
@@ -338,6 +379,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
     if (!target) return { error: { status: 404, message: "Employee not found" } };
     if (target.role === "admin" && actor.role !== "admin") return { error: { status: 403, message: "Forbidden" } };
     if (actor.role !== "admin" && target.companyId !== actor.companyId) return { error: { status: 403, message: "Forbidden" } };
+    if (actor.role !== "admin" && target.id !== actor.id) {
+      if (!manageableRoles(actor.role).includes(target.role as any)) {
+        return { error: { status: 403, message: "You aren't allowed to change someone with that role." } };
+      }
+      // Otherwise resetting their password here would open the other companies too.
+      if ((await storage.getExtraCompanyIds(target.id)).length) {
+        return { error: { status: 403, message: "This person also works in other companies, so only the platform owner can change them." } };
+      }
+    }
     if (actor.role === "manager") {
       const mine = await storage.getEmployeeStoreIds(actor.id);
       const theirs = await storage.getEmployeeStoreIds(target.id);
@@ -356,15 +406,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (found.error) return res.status(found.error.status).json({ error: found.error.message });
       const target = found.target!;
 
-      if (actor.role === "manager" && body.role && body.role !== "employee") {
-        return res.status(403).json({ error: "Managers can't change roles." });
+      if (body.role && body.role !== target.role && !manageableRoles(actor.role).includes(body.role)) {
+        return res.status(403).json({ error: "You aren't allowed to give that role." });
       }
       if (actor.role === "manager" && body.email !== undefined && (body.email || null) !== target.email) {
         return res.status(403).json({ error: "Only a Company Admin can set notification emails." });
       }
-      // Only the platform owner can turn off someone else's two-step login (for example, a lost phone).
-      if (body.resetTwoFactor && actor.role !== "admin") {
-        return res.status(403).json({ error: "Only the platform owner can reset two-step login." });
+      // For a lost phone. Never your own: that needs your password and a code.
+      if (body.resetTwoFactor && (!isOwnerLevel(actor.role) || target.id === actor.id)) {
+        return res.status(403).json({ error: "Only the Owner can reset someone else's two-step login." });
       }
       if (target.id === actor.id && (body.active === false || (body.role && body.role !== target.role))) {
         return res.status(400).json({ error: "You can't deactivate your own account or change your own role." });
@@ -374,22 +424,32 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       const role = body.role ?? target.role;
+      if (role === "owner" && target.role !== "owner") {
+        if (!target.companyId) return res.status(400).json({ error: "Only someone in a company can be its Owner." });
+        if (body.pin === undefined) return res.status(400).json({ error: "Set a password of 12 or more characters to make them the Owner." });
+      }
 
-      // Assigning other companies to a Company Admin: platform owner only.
+      // Assigning other companies to an Owner or Company Admin: platform owner only.
       if (body.extraCompanyIds !== undefined) {
         if (actor.role !== "admin") return res.status(403).json({ error: "Only the platform owner can assign other companies." });
         if (body.extraCompanyIds.length) {
-          if (role !== "company_admin" || !target.companyId) {
-            return res.status(400).json({ error: "Only Company Admins can work in more than one company." });
+          if (!seesWholeCompany(role) || !target.companyId) {
+            return res.status(400).json({ error: "Only Owners and Company Admins can work in more than one company." });
           }
           body.extraCompanyIds = Array.from(new Set(body.extraCompanyIds));
           const extraProblem = await checkExtraCompanies(target.companyId, body.extraCompanyIds);
           if (extraProblem) return res.status(400).json({ error: extraProblem });
         }
       }
+      // None of the companies an Owner will have can already have a different one.
+      if (role === "owner" && target.companyId && (target.role !== "owner" || body.extraCompanyIds !== undefined)) {
+        const extras = body.extraCompanyIds ?? (await storage.getExtraCompanyIds(target.id));
+        const taken = await ownerTaken([target.companyId, ...extras], target.id);
+        if (taken) return res.status(400).json({ error: taken });
+      }
       // The Employee ID has to stay free in every company this person works in.
       if (target.companyId && (body.loginId !== undefined || body.extraCompanyIds !== undefined)) {
-        const extras = body.extraCompanyIds ?? (role === "company_admin" ? await storage.getExtraCompanyIds(target.id) : []);
+        const extras = body.extraCompanyIds ?? (seesWholeCompany(role) ? await storage.getExtraCompanyIds(target.id) : []);
         const idProblem = await checkLoginFree([target.companyId, ...extras], body.loginId ?? target.loginId, target.id);
         if (idProblem) return res.status(400).json({ error: idProblem });
       }
@@ -400,7 +460,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         if (secretProblem) return res.status(400).json({ error: secretProblem });
       }
       if (body.storeIds !== undefined || body.role !== undefined) {
-        const storeIds = role === "company_admin" ? [] : Array.from(new Set(body.storeIds ?? (await storage.getEmployeeStoreIds(target.id))));
+        const storeIds = seesWholeCompany(role) ? [] : Array.from(new Set(body.storeIds ?? (await storage.getEmployeeStoreIds(target.id))));
         if (target.companyId && role !== "admin") {
           const problem = await checkStoreAssignment(actor, target.companyId, role, storeIds);
           if (problem) return res.status(400).json({ error: problem });
@@ -545,7 +605,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const wanted = req.query.storeId ? parseInt(req.query.storeId as string) : undefined;
       if (wanted !== undefined) storeIds = storeIds && !storeIds.includes(wanted) ? [] : [wanted];
       const limit = req.query.limit ? parseInt(req.query.limit as string) : 200;
-      const records = await storage.getReconciliations({ companyId, storeIds, limit, pendingReview: req.query.review === "1" });
+      const records = await storage.getReconciliations({
+        companyId, storeIds, limit, pendingReview: req.query.review === "1", includeVoided: req.query.voided === "1",
+      });
       res.json(records.map((r) => lockFor(emp, r)));
     } catch (error: any) {
       res.status(500).json({ error: error.message });
@@ -569,7 +631,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const to = req.query.to ? new Date(`${req.query.to}T23:59:59.999`) : undefined;
 
       const storeList = await storage.getStores({ companyId, storeIds });
-      const found = await storage.getReconciliations({ storeIds: storeList.map((s) => s.id), from, to, limit: 100000 });
+      const found = await storage.getReconciliations({
+        storeIds: storeList.map((s) => s.id), from, to, limit: 100000, includeVoided: req.query.voided === "1",
+      });
       const records = found.filter((r) => !isLockedFor(emp, r));
 
       const buffer = generateStoreWorkbook(
@@ -631,6 +695,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(403).json({ error: "Forbidden: You can only submit your own reconciliations" });
       }
       if (reconciliation.isSubmitted) return res.status(400).json({ error: "This reconciliation has already been submitted" });
+      const blocked = voidBlock(reconciliation);
+      if (blocked) return res.status(400).json({ error: blocked });
 
       await storage.markReconciliationAsSubmitted(id);
       inBackground(notifyCloseSubmitted(id));
@@ -662,6 +728,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!(await canSeeReconciliation(emp, rec))) return res.status(403).json({ error: "Forbidden" });
       if (rec.userId === emp.id) return res.status(403).json({ error: "Someone else needs to verify your deposit." });
       if (!rec.isSubmitted) return res.status(400).json({ error: "This deposit hasn't been submitted yet." });
+      if (voidBlock(rec)) return res.status(400).json({ error: voidBlock(rec) });
       if (rec.verificationStatus !== "pending") return res.status(400).json({ error: "This deposit was already verified." });
 
       const expected = closerTotal(rec);
@@ -706,6 +773,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!(await canSeeReconciliation(emp, rec))) return res.status(403).json({ error: "Forbidden" });
       if (rec.userId === emp.id) return res.status(403).json({ error: "Someone else needs to approve your deposit." });
       if (!rec.isSubmitted) return res.status(400).json({ error: "This deposit hasn't been submitted yet." });
+      if (voidBlock(rec)) return res.status(400).json({ error: voidBlock(rec) });
       if (rec.verificationStatus === "pending") return res.status(400).json({ error: "Count the deposit bag first." });
       const correction = rec.verificationStatus !== "awaiting_approval";
       if (correction && emp.role === "manager") {
@@ -782,7 +850,70 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  // --- Notifications (platform owner and company admins; managers don't set these up) ---
+  // --- Voids. Nothing is deleted: a voided close keeps its figures and its history. ---
+
+  const voidStep = (emp: Employee, action: "requested" | "declined" | "withdrawn" | "voided", reason: string | null) =>
+    ({ at: new Date().toISOString(), byId: emp.id, byName: emp.name, action, reason });
+  const CHANGED = "Someone else just changed this close. Refresh and try again.";
+
+  // Managers and Company Admins ask; the Owner and the platform owner can void in one step.
+  app.post("/api/reconciliations/:id/void", isAuthenticated, requireRole(STAFF_ADMINS), async (req: any, res) => {
+    try {
+      const emp: Employee = req.employee;
+      const { reason } = voidSchema.parse(req.body);
+      const rec = await storage.getReconciliation(parseInt(req.params.id));
+      if (!rec) return res.status(404).json({ error: "Reconciliation not found" });
+      if (!(await canSeeReconciliation(emp, rec))) return res.status(403).json({ error: "Forbidden" });
+      if (voidBlock(rec)) return res.status(400).json({ error: voidBlock(rec) });
+
+      // Nobody signs off on voiding their own close.
+      const now = isOwnerLevel(emp.role) && rec.userId !== emp.id;
+      const saved = await storage.saveVoid(rec.id, "none", {
+        voidStatus: now ? "voided" : "requested",
+        voidRequestedBy: emp.id,
+        voidLog: [...rec.voidLog, voidStep(emp, now ? "voided" : "requested", reason)],
+      });
+      if (!saved) return res.status(409).json({ error: CHANGED });
+      inBackground(notifyVoid(rec.id));
+      res.json({ result: now ? "voided" : "requested" });
+    } catch (error: any) {
+      res.status(400).json({ error: errorMessage(error) });
+    }
+  });
+
+  app.post("/api/reconciliations/:id/void/decision", isAuthenticated, requireRole(STAFF_ADMINS), async (req: any, res) => {
+    try {
+      const emp: Employee = req.employee;
+      const { approve } = voidDecisionSchema.parse(req.body);
+      const rec = await storage.getReconciliation(parseInt(req.params.id));
+      if (!rec) return res.status(404).json({ error: "Reconciliation not found" });
+      if (!(await canSeeReconciliation(emp, rec))) return res.status(403).json({ error: "Forbidden" });
+      if (rec.voidStatus !== "requested") return res.status(400).json({ error: "There's no void waiting on this close." });
+
+      const mine = rec.voidRequestedBy === emp.id;
+      if (approve) {
+        if (!isCompanyLevel(emp.role)) return res.status(403).json({ error: "A Company Admin or the Owner has to approve a void." });
+        if (mine) return res.status(403).json({ error: "Someone else needs to approve your void request." });
+        if (rec.userId === emp.id) return res.status(403).json({ error: "Someone else needs to approve a void of your own close." });
+      } else if (!isCompanyLevel(emp.role) && !mine) {
+        return res.status(403).json({ error: "Only the person who asked, a Company Admin or the Owner can cancel this." });
+      }
+
+      const action = approve ? "voided" : mine ? "withdrawn" : "declined";
+      const saved = await storage.saveVoid(rec.id, "requested", {
+        voidStatus: approve ? "voided" : "none",
+        ...(approve ? {} : { voidRequestedBy: null }),
+        voidLog: [...rec.voidLog, voidStep(emp, action, null)],
+      });
+      if (!saved) return res.status(409).json({ error: CHANGED });
+      if (approve) inBackground(notifyVoid(rec.id));
+      res.json({ result: action });
+    } catch (error: any) {
+      res.status(400).json({ error: errorMessage(error) });
+    }
+  });
+
+  // --- Notifications (platform owner, Company Owner and company admins; managers don't set these up) ---
 
   // Secret links and tokens are never sent back to the browser, only a short hint of them.
   const publicDestination = ({ webhook, includeAmounts, ...rest }: NotificationDestination) => rest;
@@ -811,7 +942,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!companyId) return res.status(400).json({ error: "Pick a company." });
       const stores = await storage.getStores({ companyId });
       const managers = await Promise.all(stores.map((s) => storage.getStoreManagers(s.id)));
+      const owner = await storage.getCompanyOwner(companyId);
       res.json({
+        // Who hears about a voided deposit (that part can't be switched off).
+        owner: owner ? { name: owner.name, email: owner.email, active: owner.active } : null,
         settings: publicSettings(await storage.getNotificationSettings(companyId)),
         recipients: (await storage.getNotificationDestinations(companyId)).map(publicDestination),
         // Stores whose manager messages would reach nobody.
@@ -827,6 +961,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const { companyId: requested, dmWebhookUrl, slackToken, ...body } = notificationSettingsSchema.parse(req.body);
       const companyId = await notificationCompany(req.employee, requested);
       if (!companyId) return res.status(400).json({ error: "Pick a company." });
+      // Void messages travel over this, so only an Owner can change or remove it.
+      const connection = dmWebhookUrl !== undefined || slackToken !== undefined || body.dmService !== undefined;
+      if (connection && !isOwnerLevel(req.employee.role)) {
+        return res.status(403).json({ error: "Only the Owner can change the message connection." });
+      }
       const problem =
         (dmWebhookUrl ? webhookProblem("teams", dmWebhookUrl) : null) ?? (slackToken ? slackTokenProblem(slackToken) : null);
       if (problem) return res.status(400).json({ error: problem });
@@ -861,6 +1000,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const companyId = await notificationCompany(req.employee, requested);
       if (!companyId) return res.status(400).json({ error: "Pick a company." });
       const person = body.kind === "person";
+      if (body.isBookkeeper && !isOwnerLevel(req.employee.role)) {
+        return res.status(403).json({ error: "Only the Owner can choose the bookkeeper." });
+      }
       if (person && !email) return res.status(400).json({ error: "Enter their work email." });
       if (!person && !webhookUrl) return res.status(400).json({ error: "Paste the webhook link." });
       const problem =
@@ -887,6 +1029,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!dest) return res.status(404).json({ error: "Not found" });
       const { webhookUrl, email, events, companyId: _ignored, ...body } = notificationSchema.parse(req.body);
       const person = body.kind === "person";
+      if (!isOwnerLevel(req.employee.role)) {
+        const flagging = body.isBookkeeper !== undefined && body.isBookkeeper !== dest.isBookkeeper;
+        const moving = dest.isBookkeeper && (body.kind !== dest.kind || !!webhookUrl || (!!email && email !== dest.email));
+        if (flagging || moving) return res.status(403).json({ error: "Only the Owner can change who the bookkeeper is." });
+      }
       if (person && !(email || dest.email)) return res.status(400).json({ error: "Enter their work email." });
       if (!person && body.kind !== dest.kind && !webhookUrl) return res.status(400).json({ error: "Paste the new webhook link." });
       const problem =
@@ -910,6 +1057,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const dest = await loadDestination(req.employee, req.params.id);
       if (!dest) return res.status(404).json({ error: "Not found" });
+      if (dest.isBookkeeper && !isOwnerLevel(req.employee.role)) {
+        return res.status(403).json({ error: "Only the Owner can remove the bookkeeper." });
+      }
       await storage.deleteNotificationDestination(dest.id);
       res.status(204).end();
     } catch (error: any) {

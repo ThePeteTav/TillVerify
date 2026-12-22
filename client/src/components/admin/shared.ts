@@ -1,4 +1,4 @@
-import type { DepositChange } from "@shared/schema";
+import type { DepositChange, VoidEntry } from "@shared/schema";
 import type { Role } from "@/hooks/useAuth";
 
 export interface Company {
@@ -97,6 +97,9 @@ export interface ReconciliationRow {
   approvalReason: string | null;
   approvalNote: string | null;
   changeLog: DepositChange[];
+  voidStatus: "none" | "requested" | "voided";
+  voidRequestedBy: string | null;
+  voidLog: VoidEntry[];
   /** Set for managers until the deposit is verified; the money fields are then left out. */
   locked?: boolean;
 }
@@ -105,6 +108,7 @@ export const ROLE_LABELS: Record<Role, string> = {
   employee: "Employee",
   manager: "Manager",
   company_admin: "Company Admin",
+  owner: "Owner",
   admin: "Platform Owner",
 };
 

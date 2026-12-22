@@ -8,7 +8,9 @@ import { z } from "zod";
 import {
   NOTIFICATION_EVENTS, TITLE_MAX, BODY_MAX, unknownFields, type MessageTemplates,
 } from "./notificationTemplates";
+import { PASSWORD_MAX_LENGTH, credentialProblem } from "./roles";
 
+export { credentialProblem } from "./roles";
 export { NOTIFICATION_EVENTS, type NotificationEvent } from "./notificationTemplates";
 
 export const sessions = pgTable(
@@ -53,7 +55,7 @@ export const employees = pgTable("employees", {
   name: varchar("name").notNull(),
   email: varchar("email"), // work email, for Teams direct messages
   pinHash: varchar("pin_hash").notNull(),
-  // 'employee' | 'manager' | 'company_admin' | 'admin' (admin = platform owner)
+  // 'employee' | 'manager' | 'company_admin' | 'owner' (one per company) | 'admin' (platform owner)
   role: text("role").notNull().default('employee'),
   active: boolean("active").notNull().default(true),
   // Two-step login (authenticator app). The secret is stored encrypted; recovery codes are stored hashed.
@@ -66,9 +68,10 @@ export const employees = pgTable("employees", {
 }, (t) => [
   unique("employees_company_login_unique").on(t.companyId, t.loginId),
   uniqueIndex("employees_platform_login_unique").on(t.loginId).where(sql`${t.companyId} IS NULL`),
+  uniqueIndex("employees_one_owner_per_company").on(t.companyId).where(sql`${t.role} = 'owner'`),
 ]);
 
-// Extra companies a Company Admin may also work in (their own company is employees.company_id).
+// Extra companies an Owner or Company Admin may also work in (their own company is employees.company_id).
 // Only the platform owner assigns these.
 export const employeeCompanies = pgTable("employee_companies", {
   employeeId: varchar("employee_id").notNull(),
@@ -90,6 +93,7 @@ export const notificationDestinations = pgTable("notification_destinations", {
   storeIds: jsonb("store_ids").$type<number[]>().notNull().default(sql`'[]'::jsonb`), // empty = all stores
   includeAmounts: boolean("include_amounts").notNull().default(false), // no longer used; kept so nothing is dropped
   enabled: boolean("enabled").notNull().default(true),
+  isBookkeeper: boolean("is_bookkeeper").notNull().default(false), // always told about voided deposits
   lastSentAt: timestamp("last_sent_at"),
   lastError: text("last_error"),
   createdAt: timestamp("created_at").defaultNow(),
@@ -142,6 +146,15 @@ export interface DepositChange {
   reason: string;
   note: string | null;
   changes: { field: string; from: number; to: number }[];
+}
+
+/** One step in voiding a close: asked for, turned down, or done. */
+export interface VoidEntry {
+  at: string;
+  byId: string;
+  byName: string;
+  action: "requested" | "declined" | "withdrawn" | "voided";
+  reason: string | null;
 }
 
 export const reconciliations = pgTable("reconciliations", {
@@ -216,6 +229,11 @@ export const reconciliations = pgTable("reconciliations", {
   approvalNote: text("approval_note"),
   changeLog: jsonb("change_log").$type<DepositChange[]>().notNull().default(sql`'[]'::jsonb`),
 
+  // A close is never deleted. Voiding takes it out of reports and follow-ups but keeps all of it.
+  voidStatus: text("void_status").notNull().default('none'), // 'none' | 'requested' | 'voided'
+  voidRequestedBy: varchar("void_requested_by"),
+  voidLog: jsonb("void_log").$type<VoidEntry[]>().notNull().default(sql`'[]'::jsonb`),
+
   createdAt: timestamp("created_at").notNull().defaultNow(),
 });
 
@@ -231,27 +249,9 @@ export const vendorChecks = pgTable("vendor_checks", {
 }, (t) => [index("vendor_checks_reconciliation_idx").on(t.reconciliationId)]);
 
 const loginIdSchema = z.string().regex(/^\d{1,8}$/, "Employee ID must be 1-8 digits");
-// A login secret is a 4-5 digit PIN for everyone. Admin-level logins (platform owner and
-// company admins) may use a longer password instead. Both are stored as a bcrypt hash.
-// bcrypt only looks at the first 72 characters, so that is the longest we allow.
-export const PASSWORD_MIN_LENGTH = 12;
-export const PASSWORD_MAX_LENGTH = 72;
-export const MAY_USE_PASSWORD = ['admin', 'company_admin'];
-
-export function credentialProblem(role: string, value: string): string | null {
-  if (/^\d{4,5}$/.test(value)) return null;
-  if (MAY_USE_PASSWORD.includes(role)) {
-    if (value.length < PASSWORD_MIN_LENGTH || value.length > PASSWORD_MAX_LENGTH) {
-      return `Use a 4-5 digit PIN, or a password of ${PASSWORD_MIN_LENGTH}-${PASSWORD_MAX_LENGTH} characters.`;
-    }
-    return null;
-  }
-  return "PIN must be 4-5 digits";
-}
-
 // Which rule applies depends on the role, so the routes check it with credentialProblem().
 const pinSchema = z.string().min(1).max(PASSWORD_MAX_LENGTH);
-const assignableRole = z.enum(['employee', 'manager', 'company_admin']);
+const assignableRole = z.enum(['employee', 'manager', 'company_admin', 'owner']);
 const workEmail = z.union([z.literal(""), z.string().trim().email("That doesn't look like an email address").max(200)]);
 
 export const insertEmployeeSchema = z.object({
@@ -261,7 +261,7 @@ export const insertEmployeeSchema = z.object({
   email: workEmail.optional(), // Company Admins and the owner only
   role: assignableRole.default('employee'),
   storeIds: z.array(z.number().int()).default([]),
-  extraCompanyIds: z.array(z.number().int()).default([]), // platform owner only; Company Admins only
+  extraCompanyIds: z.array(z.number().int()).default([]), // platform owner only; Owners and Company Admins
   active: z.boolean().optional(),
   pin: pinSchema,
 });
@@ -300,6 +300,16 @@ export const companySchema = z.object({
   slug: z.string().regex(/^[a-z0-9]+(-[a-z0-9]+)*$/, "Link name can only use lowercase letters, numbers and dashes"),
 });
 
+// A new company can be given its Owner in the same step.
+export const newCompanySchema = companySchema.extend({
+  owner: z.object({
+    name: z.string().trim().min(1, "Enter the Owner's name"),
+    loginId: loginIdSchema,
+    email: workEmail.optional(),
+    pin: pinSchema,
+  }).optional(),
+});
+
 export const companyBrandingSchema = z.object({
   logo: z.string().nullable().optional(),
   primaryColor: hexColor.optional(),
@@ -331,6 +341,7 @@ export const notificationSchema = z.object({
   events: z.array(z.enum(NOTIFICATION_EVENTS)).optional(), // left out keeps the current ticks
   storeIds: z.array(z.number().int()).default([]),
   enabled: z.boolean().default(true),
+  isBookkeeper: z.boolean().optional(), // Company Owner or platform owner only
 });
 
 const clockTime = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Enter a time like 17:00");
@@ -387,6 +398,11 @@ export const approveSchema = z.object({
   vendorChecks: z.array(z.object({ id: z.number().int(), amount: dollars })).max(50).optional(),
 }).refine((v) => v.reason !== "other" || !!v.note, { message: "Add a note to explain", path: ["note"] });
 
+export const voidSchema = z.object({
+  reason: z.string().trim().min(3, "Say why it should be voided").max(500),
+});
+export const voidDecisionSchema = z.object({ approve: z.boolean() });
+
 export const insertReconciliationSchema = createInsertSchema(reconciliations).omit({
   id: true,
   createdAt: true,
@@ -398,6 +414,10 @@ export const insertReconciliationSchema = createInsertSchema(reconciliations).om
   approvalReason: true,
   approvalNote: true,
   changeLog: true,
+  // Only voiding sets these
+  voidStatus: true,
+  voidRequestedBy: true,
+  voidLog: true,
 }).extend({
   cashSales: z.preprocess((val) => String(val), z.string()),
   checkSales: z.preprocess((val) => String(val), z.string()),
@@ -429,4 +449,4 @@ export type ReconciliationWithVendorChecks = Reconciliation & {
   vendorCheckTotal: number;
 };
 
-export type Role = 'employee' | 'manager' | 'company_admin' | 'admin';
+export type { Role } from "./roles";

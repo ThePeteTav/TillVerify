@@ -13,6 +13,7 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Pencil, Plus, Trash2 } from "lucide-react";
+import { MAY_USE_PASSWORD, credentialProblem, isOwnerLevel, manageableRoles, seesWholeCompany } from "@shared/roles";
 import { type Company, type EmployeeRow, type StoreRow, ROLE_LABELS, cleanError, withCompany } from "./shared";
 
 const EMPTY = { loginId: "", name: "", email: "", role: "employee" as Role, storeIds: [] as number[], extraCompanyIds: [] as number[], pin: "", active: true };
@@ -28,15 +29,19 @@ export default function EmployeesTab({ companyId }: { companyId: number | null }
   const { data: employees = [], isLoading } = useQuery<EmployeeRow[]>({ queryKey: [employeesKey] });
   const { data: stores = [] } = useQuery<StoreRow[]>({ queryKey: [withCompany("/api/stores", companyId)] });
 
-  const isOwner = user?.role === "admin";
+  const isPlatform = user?.role === "admin";
   // Only the platform owner can send a Company Admin into other companies, so only they need the list.
-  const { data: allCompanies = [] } = useQuery<Company[]>({ queryKey: ["/api/companies"], enabled: isOwner });
+  const { data: allCompanies = [] } = useQuery<Company[]>({ queryKey: ["/api/companies"], enabled: isPlatform });
   // Company Admins from another company who were assigned here show up too, but belong to their own company.
   const viewCompanyId = companyId ?? user?.company?.id ?? null;
   const isVisiting = (e: EmployeeRow) => e.companyId !== null && viewCompanyId !== null && e.companyId !== viewCompanyId;
   const isManager = user?.role === "manager";
-  // Managers can only add regular employees; company admins and the owner can add any role.
-  const roleChoices: Role[] = isManager ? ["employee"] : ["employee", "manager", "company_admin"];
+  // Each level can only hand out the roles below it (the server enforces the same list).
+  const allowedRoles = manageableRoles(user?.role ?? "");
+  const roleChoices: Role[] = editing && !allowedRoles.includes(editing.role) ? [editing.role, ...allowedRoles] : allowedRoles;
+  // Someone based in another company (even yourself) is edited there, or by the platform owner.
+  const canChange = (e: EmployeeRow) =>
+    isPlatform || (!isVisiting(e) && (e.id === user?.id || (allowedRoles.includes(e.role) && !e.extraCompanyIds?.length)));
 
   const refresh = () => queryClient.invalidateQueries({ queryKey: [employeesKey] });
 
@@ -61,13 +66,13 @@ export default function EmployeesTab({ companyId }: { companyId: number | null }
         loginId: form.loginId,
         name: form.name,
         role: form.role,
-        storeIds: form.role === "company_admin" ? [] : form.storeIds,
+        storeIds: seesWholeCompany(form.role) ? [] : form.storeIds,
         active: form.active,
       };
       if (form.pin) body.pin = form.pin;
       // Work emails decide who receives messages, so only Company Admins and the owner set them.
       if (!isManager) body.email = form.email.trim();
-      if (isOwner) body.extraCompanyIds = form.role === "company_admin" ? form.extraCompanyIds : [];
+      if (isPlatform) body.extraCompanyIds = seesWholeCompany(form.role) ? form.extraCompanyIds : [];
       if (editing) return (await apiRequest("PUT", `/api/employees/${editing.id}`, body)).json();
       if (companyId) body.companyId = companyId;
       return (await apiRequest("POST", "/api/employees", body)).json();
@@ -109,20 +114,23 @@ export default function EmployeesTab({ companyId }: { companyId: number | null }
 
   const editingSelf = editing?.id === user?.id;
   const editingOwner = editing?.role === "admin";
-  // Company admins can use a password (12+ characters) instead of a PIN; everyone else uses a PIN.
-  const passwordAllowed = form.role === "company_admin" || editingOwner;
-  const secretOk = passwordAllowed ? /^\d{4,5}$/.test(form.pin) || form.pin.length >= 12 : /^\d{4,5}$/.test(form.pin);
+  // Admins may use a password instead of a PIN, a company Owner must, everyone else uses a PIN.
+  const passwordAllowed = MAY_USE_PASSWORD.includes(form.role);
+  const passwordRequired = form.role === "owner";
+  // Making someone the Owner means giving them a password now; their old PIN isn't enough.
+  const becomingOwner = passwordRequired && editing?.role !== "owner";
+  const secretOk = credentialProblem(form.role, form.pin) === null;
   const canSave =
     form.loginId.trim() &&
     form.name.trim() &&
-    (editing && form.pin === "" ? true : secretOk) &&
-    (form.role === "company_admin" || editingOwner || form.storeIds.length > 0);
+    (editing && form.pin === "" && !becomingOwner ? true : secretOk) &&
+    (seesWholeCompany(form.role) || editingOwner || form.storeIds.length > 0);
 
   return (
     <Card>
       <CardHeader className="flex flex-row items-center justify-between gap-4">
         <CardTitle>Employees</CardTitle>
-        <Button onClick={startAdd} disabled={stores.length === 0} data-testid="button-add-employee">
+        <Button onClick={startAdd} disabled={stores.length === 0 && !isPlatform} data-testid="button-add-employee">
           <Plus className="h-4 w-4 mr-2" />
           Add Employee
         </Button>
@@ -151,12 +159,16 @@ export default function EmployeesTab({ companyId }: { companyId: number | null }
                   <TableCell className="font-mono">{e.loginId}</TableCell>
                   <TableCell>
                     {e.name}
-                    {!isManager && e.role === "manager" && !e.email && <div className="text-xs text-destructive">No work email (gets no messages)</div>}
-                    {isVisiting(e) && <div className="text-xs text-muted-foreground">Visiting from {e.companyName ?? "another company"}</div>}
+                    {!isManager && (e.role === "manager" || e.role === "owner") && !e.email && <div className="text-xs text-destructive">No work email (gets no messages)</div>}
+                    {isVisiting(e) && (
+                      <div className="text-xs text-muted-foreground">
+                        {e.role === "owner" ? "Based in" : "Visiting from"} {e.companyName ?? "another company"}
+                      </div>
+                    )}
                   </TableCell>
                   <TableCell><Badge variant="secondary">{ROLE_LABELS[e.role]}</Badge></TableCell>
                   <TableCell>
-                    {e.role === "company_admin" || e.role === "admin"
+                    {seesWholeCompany(e.role) || e.role === "admin"
                       ? <span className="text-muted-foreground">
                           {e.role === "admin" ? "—" : "All stores"}
                           {(e.extraCompanyIds?.length ?? 0) > 0 && ` · also in ${e.extraCompanyIds.length} other ${e.extraCompanyIds.length === 1 ? "company" : "companies"}`}
@@ -165,12 +177,12 @@ export default function EmployeesTab({ companyId }: { companyId: number | null }
                   </TableCell>
                   <TableCell>{e.active ? "Active" : <span className="text-muted-foreground">Inactive</span>}</TableCell>
                   <TableCell className="text-right space-x-1">
-                    {(!isVisiting(e) || isOwner) && (
+                    {canChange(e) && (
                       <Button variant="ghost" size="icon" onClick={() => startEdit(e)} data-testid={`button-edit-employee-${e.loginId}`}>
                         <Pencil className="h-4 w-4" />
                       </Button>
                     )}
-                    {e.id !== user?.id && e.role !== "admin" && !isVisiting(e) && (
+                    {e.id !== user?.id && e.role !== "admin" && !isVisiting(e) && canChange(e) && (
                       <Button
                         variant="ghost"
                         size="icon"
@@ -212,8 +224,8 @@ export default function EmployeesTab({ companyId }: { companyId: number | null }
               <div className="space-y-2">
                 <Label htmlFor="emp-pin">
                   {editing ? "New " : ""}
-                  {passwordAllowed ? "PIN or password" : "PIN (4-5 digits)"}
-                  {editing ? " (leave blank to keep)" : ""}
+                  {passwordRequired ? "Password" : passwordAllowed ? "PIN or password" : "PIN (4-5 digits)"}
+                  {editing && !becomingOwner ? " (leave blank to keep)" : ""}
                 </Label>
                 <Input
                   id="emp-pin"
@@ -226,7 +238,9 @@ export default function EmployeesTab({ companyId }: { companyId: number | null }
                   data-testid="input-employee-pin"
                 />
                 {passwordAllowed && (
-                  <p className="text-xs text-muted-foreground">A 4-5 digit PIN, or a password of 12+ characters (safer).</p>
+                  <p className="text-xs text-muted-foreground">
+                    {passwordRequired ? "12 or more characters." : "A 4-5 digit PIN, or a password of 12+ characters (safer)."}
+                  </p>
                 )}
               </div>
             </div>
@@ -234,7 +248,7 @@ export default function EmployeesTab({ companyId }: { companyId: number | null }
               <Label htmlFor="emp-name">Name</Label>
               <Input id="emp-name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} data-testid="input-employee-name" />
             </div>
-            {!isManager && form.role === "manager" && (
+            {!isManager && ["manager", "company_admin", "owner"].includes(form.role) && (
               <div className="space-y-2">
                 <Label htmlFor="emp-email">Work email (for Teams or Slack messages)</Label>
                 <Input id="emp-email" type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} data-testid="input-employee-email" />
@@ -256,9 +270,15 @@ export default function EmployeesTab({ companyId }: { companyId: number | null }
                 {form.role === "company_admin" && (
                   <p className="text-xs text-muted-foreground">Company admins can see and manage every store in the company.</p>
                 )}
+                {form.role === "owner" && (
+                  <p className="text-xs text-muted-foreground">
+                    Each company has one. Controls everything in it except adding or removing stores, and has to turn on
+                    two-step login at first sign-in.
+                  </p>
+                )}
               </div>
             )}
-            {!editingOwner && form.role !== "company_admin" && (
+            {!editingOwner && !seesWholeCompany(form.role) && (
               <div className="space-y-2">
                 <Label>Works at (pick one or more)</Label>
                 <div className="border rounded-md divide-y max-h-48 overflow-y-auto">
@@ -275,9 +295,9 @@ export default function EmployeesTab({ companyId }: { companyId: number | null }
                 </div>
               </div>
             )}
-            {isOwner && form.role === "company_admin" && !editingOwner && allCompanies.filter((c) => c.id !== homeCompanyId).length > 0 && (
+            {isPlatform && seesWholeCompany(form.role) && !editingOwner && allCompanies.filter((c) => c.id !== homeCompanyId).length > 0 && (
               <div className="space-y-2">
-                <Label>Also works in these companies</Label>
+                <Label>{form.role === "owner" ? "Also owns these companies" : "Also works in these companies"}</Label>
                 <p className="text-xs text-muted-foreground">
                   They sign in with the same ID and PIN/password on each company's login page, and can switch between them.
                   The ID must not already be used by someone in those companies.
@@ -296,7 +316,7 @@ export default function EmployeesTab({ companyId }: { companyId: number | null }
                 </div>
               </div>
             )}
-            {editing?.totpEnabled && user?.role === "admin" && !editingSelf && (
+            {editing?.totpEnabled && isOwnerLevel(user?.role ?? "") && !editingSelf && (
               <div className="rounded-md border p-3 space-y-2">
                 <p className="text-sm">Two-step login is on for this person. If they lost their phone and recovery codes, you can turn it off so they can set it up again.</p>
                 <Button

@@ -9,12 +9,14 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Copy } from "lucide-react";
+import { isOwnerLevel } from "@shared/roles";
 import { type Company, cleanError, loginLink } from "./shared";
 
 export default function CompanyTab({ company }: { company: Company }) {
   const { user } = useAuth();
   const { toast } = useToast();
-  const isOwner = user?.role === "admin";
+  const isPlatform = user?.role === "admin";
+  const canRename = isOwnerLevel(user?.role ?? "");
   const [name, setName] = useState(company.name);
   const [slug, setSlug] = useState(company.slug);
   const [color, setColor] = useState(company.primaryColor);
@@ -30,7 +32,7 @@ export default function CompanyTab({ company }: { company: Company }) {
   const saveMutation = useMutation({
     mutationFn: async () => {
       const body: Record<string, unknown> = { primaryColor: color, logo: logo || null };
-      if (isOwner) {
+      if (canRename) {
         body.name = name;
         body.slug = slug;
       }
@@ -39,7 +41,7 @@ export default function CompanyTab({ company }: { company: Company }) {
     onSuccess: (updated: Company) => {
       queryClient.invalidateQueries({ queryKey: ["/api/companies"] });
       // A company admin changing their own colors sees them right away.
-      if (!isOwner) {
+      if (!isPlatform) {
         queryClient.invalidateQueries({ queryKey: ["/api/auth/user"] });
         applyBrand(updated.primaryColor);
       }
@@ -87,7 +89,7 @@ export default function CompanyTab({ company }: { company: Company }) {
               Copy
             </Button>
           </div>
-          {isOwner && (
+          {canRename && (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
               <div className="space-y-2">
                 <Label htmlFor="co-name">Company name</Label>

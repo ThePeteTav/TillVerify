@@ -1,4 +1,4 @@
-import { and, desc, eq, gte, inArray, isNull, lte, or, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNull, lte, ne, or, sql } from "drizzle-orm";
 import bcrypt from "bcryptjs";
 import { db } from "./db";
 import {
@@ -17,6 +17,7 @@ import {
   type StoreInput,
   type VendorCheckInput,
 } from "@shared/schema";
+import { seesWholeCompany } from "@shared/roles";
 
 export type StoreRef = { id: number; name: string };
 export type EmployeeView = PublicEmployee & { companyName: string | null; stores: StoreRef[]; extraCompanyIds: number[] };
@@ -40,7 +41,8 @@ export interface ReconciliationFilter {
   from?: Date;
   to?: Date;
   limit?: number;
-  pendingReview?: boolean; // submitted but not yet verified by a manager
+  pendingReview?: boolean; // waiting on someone: a count, an approval or a decision on a void
+  includeVoided?: boolean; // voided closes are left out unless asked for
 }
 
 function toPublic(employee: Employee): PublicEmployee {
@@ -156,6 +158,26 @@ export class DatabaseStorage {
       .where(and(eq(employeeStores.storeId, storeId), eq(employees.role, "manager"), eq(employees.active, true)));
   }
 
+  // Belongs to the company, or was assigned to it from another one.
+  private inCompany(companyId: number) {
+    const assigned = db.select({ id: employeeCompanies.employeeId }).from(employeeCompanies).where(eq(employeeCompanies.companyId, companyId));
+    return or(eq(employees.companyId, companyId), inArray(employees.id, assigned))!;
+  }
+
+  async getCompanyOwner(companyId: number): Promise<Employee | undefined> {
+    const [row] = await db.select().from(employees).where(and(this.inCompany(companyId), eq(employees.role, "owner")));
+    return row;
+  }
+
+  /** Work emails of the people who can decide on a void: the Owner and Company Admins. */
+  async getVoidApproverEmails(companyId: number): Promise<string[]> {
+    const rows = await db
+      .select({ email: employees.email })
+      .from(employees)
+      .where(and(this.inCompany(companyId), inArray(employees.role, ["owner", "company_admin"]), eq(employees.active, true)));
+    return rows.flatMap((r) => (r.email ? [r.email] : []));
+  }
+
   // ---- Stores ----
 
   async getStores(filter: { companyId?: number; storeIds?: number[] } = {}): Promise<StoreWithCompany[]> {
@@ -220,16 +242,16 @@ export class DatabaseStorage {
     return rows.map((r) => r.id);
   }
 
-  /** Extra companies (besides their own) a Company Admin has been assigned to. */
+  /** Extra companies (besides their own) an Owner or Company Admin has been assigned to. */
   async getExtraCompanyIds(employeeId: string): Promise<number[]> {
     const rows = await db.select({ id: employeeCompanies.companyId }).from(employeeCompanies).where(eq(employeeCompanies.employeeId, employeeId));
     return rows.map((r) => r.id);
   }
 
-  /** Every company this person may work in: their own, plus assigned extras for a Company Admin. */
+  /** Every company this person may work in: their own, plus assigned extras for an Owner or Company Admin. */
   async getAccessibleCompanyIds(employee: Employee): Promise<number[]> {
     if (!employee.companyId) return [];
-    if (employee.role !== "company_admin") return [employee.companyId];
+    if (!seesWholeCompany(employee.role)) return [employee.companyId];
     return [employee.companyId, ...(await this.getExtraCompanyIds(employee.id))];
   }
 
@@ -250,7 +272,7 @@ export class DatabaseStorage {
   /** Stores this person can reconcile for / see: all company stores for a company admin, assigned ones otherwise. */
   async getStoresForEmployee(employee: Employee): Promise<Store[]> {
     if (employee.role === "admin" || !employee.companyId) return [];
-    if (employee.role === "company_admin") return this.getStores({ companyId: employee.companyId });
+    if (seesWholeCompany(employee.role)) return this.getStores({ companyId: employee.companyId });
     const ids = await this.getEmployeeStoreIds(employee.id);
     return this.getStores({ storeIds: ids, companyId: employee.companyId });
   }
@@ -363,8 +385,8 @@ export class DatabaseStorage {
           await tx.insert(employeeStores).values(updates.storeIds.map((storeId) => ({ employeeId: id, storeId })));
         }
       }
-      // Only Company Admins can work in several companies; anyone else loses the extras.
-      const extras = updated.role === "company_admin" ? updates.extraCompanyIds : [];
+      // Only Owners and Company Admins can work in several companies; anyone else loses the extras.
+      const extras = seesWholeCompany(updated.role) ? updates.extraCompanyIds : [];
       if (extras !== undefined) {
         await tx.delete(employeeCompanies).where(eq(employeeCompanies.employeeId, id));
         if (extras.length) {
@@ -395,7 +417,7 @@ export class DatabaseStorage {
         : or(
             eq(employees.companyId, companyId),
             and(
-              eq(employees.role, "company_admin"),
+              inArray(employees.role, ["owner", "company_admin"]),
               inArray(employees.id, db.select({ id: employeeCompanies.employeeId }).from(employeeCompanies).where(eq(employeeCompanies.companyId, companyId))),
             ),
           );
@@ -491,11 +513,17 @@ export class DatabaseStorage {
     if (filter.storeIds) conditions.push(inArray(reconciliations.storeId, filter.storeIds));
     if (filter.from) conditions.push(gte(reconciliations.createdAt, filter.from));
     if (filter.to) conditions.push(lte(reconciliations.createdAt, filter.to));
+    if (!filter.includeVoided) conditions.push(ne(reconciliations.voidStatus, 'voided'));
     if (filter.pendingReview) {
-      // Still to be counted, or counted and waiting for approval
+      // Still to be counted, counted and waiting for approval, or waiting on a void decision
       conditions.push(
-        eq(reconciliations.isSubmitted, true),
-        inArray(reconciliations.verificationStatus, ['pending', 'awaiting_approval']),
+        or(
+          and(
+            eq(reconciliations.isSubmitted, true),
+            inArray(reconciliations.verificationStatus, ['pending', 'awaiting_approval']),
+          ),
+          eq(reconciliations.voidStatus, 'requested'),
+        )!,
       );
     }
     const rows = await db
@@ -512,6 +540,16 @@ export class DatabaseStorage {
       .update(reconciliations)
       .set({ isSubmitted: true, submittedAt: new Date() })
       .where(eq(reconciliations.id, id));
+  }
+
+  /** Saves a void request or decision, unless someone else got there first. */
+  async saveVoid(id: number, expected: string, patch: Partial<typeof reconciliations.$inferInsert>): Promise<boolean> {
+    const updated = await db
+      .update(reconciliations)
+      .set(patch)
+      .where(and(eq(reconciliations.id, id), eq(reconciliations.voidStatus, expected)))
+      .returning({ id: reconciliations.id });
+    return updated.length > 0;
   }
 
   async saveVerification(
@@ -552,7 +590,7 @@ export class DatabaseStorage {
       const updated = await tx
         .update(reconciliations)
         .set(patch)
-        .where(and(eq(reconciliations.id, id), eq(reconciliations.verificationStatus, expectedStatus)))
+        .where(and(eq(reconciliations.id, id), eq(reconciliations.verificationStatus, expectedStatus), eq(reconciliations.voidStatus, 'none')))
         .returning({ id: reconciliations.id });
       if (!updated.length) return false;
       for (const v of vendorAmounts) {

@@ -4,7 +4,8 @@ import rateLimit from "express-rate-limit";
 import type { Express, RequestHandler } from "express";
 import { pool } from "./db";
 import { storage } from "./storage";
-import { credentialProblem, MAY_USE_PASSWORD, type Employee } from "@shared/schema";
+import type { Employee } from "@shared/schema";
+import { credentialProblem, MAY_USE_PASSWORD, seesWholeCompany } from "@shared/roles";
 import { newEnrollment, checkCode, encryptSecret, decryptSecret, newRecoveryCodes, verifySecondStep } from "./twoFactor";
 
 declare module "express-session" {
@@ -87,11 +88,11 @@ export function publicCompany(company: { id: number; name: string; slug: string;
   return { id: company.id, name: company.name, slug: company.slug, logo: company.logo, primaryColor: company.primaryColor };
 }
 
-// A Company Admin assigned to several companies works in one at a time. This returns them as if they
+// An Owner or Company Admin with several companies works in one at a time. This returns them as if they
 // belonged to the company they picked, so everything downstream (stores, reports, employees) is scoped to it.
 // The choice is checked on every request, so taking an assignment away takes effect immediately.
 async function withActiveCompany(employee: Employee, activeId?: number): Promise<Employee> {
-  if (employee.role !== "company_admin" || !activeId || activeId === employee.companyId) return employee;
+  if (!seesWholeCompany(employee.role) || !activeId || activeId === employee.companyId) return employee;
   const allowed = await storage.getExtraCompanyIds(employee.id);
   return allowed.includes(activeId) ? { ...employee, companyId: activeId } : employee;
 }
@@ -101,7 +102,7 @@ export async function describeUser(rawEmployee: Employee, activeId?: number) {
   const company = employee.companyId ? await storage.getCompany(employee.companyId) : undefined;
   const userStores = await storage.getStoresForEmployee(employee);
   // Only shown when there is more than one, so the company switcher appears just for people who need it.
-  const accessible = rawEmployee.role === "company_admin" ? await storage.getCompanies(await storage.getAccessibleCompanyIds(rawEmployee)) : [];
+  const accessible = seesWholeCompany(rawEmployee.role) ? await storage.getCompanies(await storage.getAccessibleCompanyIds(rawEmployee)) : [];
   return {
     id: employee.id,
     loginId: employee.loginId,
@@ -252,6 +253,7 @@ export function setupAuth(app: Express) {
       const employee = await loadAdminLevel(req, res);
       if (!employee) return;
       if (!employee.totpEnabled) return res.status(400).json({ message: "Two-step login is already off." });
+      if (employee.role === "owner") return res.status(400).json({ message: "A company Owner has to keep two-step login on." });
       const { current, code } = req.body ?? {};
       if (typeof current !== "string" || typeof code !== "string" || !(await storage.verifyLogin(employee.companyId, employee.loginId, current))) {
         return res.status(401).json({ message: "Your current PIN/password is incorrect." });
@@ -309,7 +311,7 @@ export function setupAuth(app: Express) {
     res.json(await describeUser(employee, req.session.activeCompanyId));
   });
 
-  // A Company Admin assigned to several companies switches between them without signing in again.
+  // An Owner or Company Admin with several companies switches between them without signing in again.
   app.post("/api/auth/switch-company", async (req, res) => {
     try {
       const employee = req.session.employeeId ? await storage.getEmployee(req.session.employeeId) : undefined;
@@ -336,6 +338,10 @@ export const isAuthenticated: RequestHandler = async (req: any, res, next) => {
   const employee = await storage.getEmployee(req.session.employeeId);
   if (!employee || !employee.active) {
     return res.status(401).json({ message: "Unauthorized" });
+  }
+  // A company Owner can change everything in the company, so two-step login comes first.
+  if (employee.role === "owner" && !employee.totpEnabled) {
+    return res.status(403).json({ message: "Turn on two-step login first.", code: "SETUP_TWO_FACTOR" });
   }
   req.employee = await withActiveCompany(employee, req.session.activeCompanyId);
   next();

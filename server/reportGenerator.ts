@@ -36,6 +36,13 @@ export function generateReconciliationPDF(reconciliation: ReconciliationWithVend
   doc.text(`Employee: ${reconciliation.userName}`, pageWidth / 2, yPos, { align: 'center' });
   yPos += 5;
   doc.text(`Status: ${reconciliation.status.toUpperCase()}`, pageWidth / 2, yPos, { align: 'center' });
+  if (reconciliation.voidStatus === 'voided') {
+    yPos += 7;
+    doc.setFontSize(16);
+    doc.setTextColor(255, 0, 0);
+    doc.text('VOIDED', pageWidth / 2, yPos, { align: 'center' });
+    doc.setTextColor(0, 0, 0);
+  }
   yPos += 10;
   
   doc.setFontSize(10);
@@ -190,6 +197,10 @@ function toExcelRow(r: ReconciliationWithVendorChecks) {
       'Store': r.storeName || '',
       'Employee': r.userName,
       'Status': r.status,
+      'Void': r.voidStatus === 'voided' ? 'VOIDED' : r.voidStatus === 'requested' ? 'Void requested' : '',
+      'Void History': r.voidLog
+        .map((e) => `${e.action} by ${e.byName} on ${e.at.slice(0, 10)}${e.reason ? `: ${e.reason}` : ''}`)
+        .join('; '),
       '': '',
       'SALES SUMMARY': '',
       'Cash Sales': parseFloat(r.cashSales),

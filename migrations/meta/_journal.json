@@ -57,6 +57,13 @@
       "when": 1797959427846,
       "tag": "0007_deposit_approval",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1797960452052,
+      "tag": "0008_voids_and_company_owner",
+      "breakpoints": true
     }
   ]
 }

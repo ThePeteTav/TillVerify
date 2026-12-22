@@ -19,7 +19,9 @@ function messageOf(error: Error) {
 }
 
 // Two-step login with an authenticator app (free). Shown to admin-level accounts.
-export default function TwoFactorSettings() {
+// refreshOnSaved: wait until the recovery codes are saved before reloading the person, so a screen
+// that is only there until two-step login is on doesn't vanish while the codes are still showing.
+export default function TwoFactorSettings({ refreshOnSaved = false }: { refreshOnSaved?: boolean }) {
   const { user } = useAuth();
   const { toast } = useToast();
   const queryClient = useQueryClient();
@@ -52,7 +54,7 @@ export default function TwoFactorSettings() {
       setRecovery(r.recoveryCodes);
       setCode("");
       setStage("codes");
-      refreshUser();
+      if (!refreshOnSaved) refreshUser();
     },
     onError: fail("That didn't work"),
   });
@@ -91,7 +93,11 @@ export default function TwoFactorSettings() {
         </>
       )}
 
-      {stage === "idle" && enabled && (
+      {stage === "idle" && enabled && user?.role === "owner" && (
+        <p className="text-sm text-muted-foreground">You'll be asked for a code from your phone each time you sign in. The Owner keeps this on.</p>
+      )}
+
+      {stage === "idle" && enabled && user?.role !== "owner" && (
         <>
           <p className="text-sm text-muted-foreground">You'll be asked for a code from your phone each time you sign in.</p>
           <Button type="button" variant="outline" onClick={() => setStage("disable")} data-testid="button-2fa-disable-start">Turn off</Button>
@@ -148,7 +154,7 @@ export default function TwoFactorSettings() {
           </div>
           <div className="flex gap-2">
             <Button type="button" variant="outline" onClick={copyCodes}><Copy className="h-4 w-4 mr-2" />Copy</Button>
-            <Button type="button" onClick={() => { setRecovery([]); setStage("idle"); }} data-testid="button-2fa-saved">I've saved them</Button>
+            <Button type="button" onClick={() => { setRecovery([]); setStage("idle"); refreshUser(); }} data-testid="button-2fa-saved">I've saved them</Button>
           </div>
         </div>
       )}

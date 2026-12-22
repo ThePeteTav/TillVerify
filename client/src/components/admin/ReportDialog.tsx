@@ -5,6 +5,8 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Download } from "lucide-react";
 import { type ReconciliationRow, money } from "./shared";
 import ApprovalForm from "./ApprovalForm";
+import VoidControls, { VoidHistory } from "./VoidControls";
+import { isCompanyLevel } from "@shared/roles";
 import { useAuth } from "@/hooks/useAuth";
 import { finalDeposit, reasonLabel, versusTm } from "@shared/deposit";
 
@@ -56,7 +58,8 @@ export default function ReportDialog({
   if (!report) return null;
   // Only a Company Admin or the platform owner can change a deposit after it's signed off
   const canCorrect =
-    (user?.role === "admin" || user?.role === "company_admin") && !["pending", "not_required"].includes(report.verificationStatus);
+    isCompanyLevel(user?.role ?? "") && report.voidStatus === "none" &&
+    !["pending", "not_required"].includes(report.verificationStatus);
   const approved = report.approvedAmount !== null;
   const close = () => {
     setCorrecting(false);
@@ -99,6 +102,13 @@ export default function ReportDialog({
         ) : (
         <>
         <div className="space-y-4 text-sm">
+          {report.voidStatus === "voided" && <p className="text-lg font-bold text-destructive">VOIDED</p>}
+          {report.voidLog?.length > 0 && (
+            <Section title="Void">
+              <VoidHistory record={report} />
+            </Section>
+          )}
+
           <Section title="Sales entered">
             <Line label="Cash sales" value={money(report.cashSales)} />
             <Line label="Check sales" value={money(report.checkSales)} />
@@ -193,6 +203,7 @@ export default function ReportDialog({
         </div>
 
         <DialogFooter>
+          <VoidControls record={report} onDone={close} />
           {canCorrect && (
             <Button variant="outline" onClick={() => setCorrecting(true)} data-testid="button-correct">
               {report.verificationStatus === "awaiting_approval" ? "Review and approve" : "Reopen and correct"}

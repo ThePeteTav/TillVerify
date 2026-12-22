@@ -12,6 +12,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { CheckCircle2, ClipboardCheck, Truck } from "lucide-react";
 import NumericField from "@/components/NumericField";
 import ApprovalForm from "./ApprovalForm";
+import VoidControls, { VoidHistory } from "./VoidControls";
 import { type ReconciliationRow, cleanError, money, withCompany } from "./shared";
 import { closerTotal } from "@shared/deposit";
 
@@ -106,6 +107,7 @@ export default function ReviewTab({ companyId }: { companyId: number | null }) {
         </CardTitle>
         <p className="text-sm text-muted-foreground">
           Count what is in the deposit bag, then enter the total. You'll find out if it matches what was submitted.
+          {rows.some((r) => r.voidStatus === "requested") && " Void requests are listed here until someone decides."}
         </p>
       </CardHeader>
       <CardContent className="space-y-3">
@@ -126,6 +128,7 @@ export default function ReviewTab({ companyId }: { companyId: number | null }) {
                 </div>
                 <div className="text-sm text-muted-foreground">Submitted by {r.userName}</div>
                 <div className="flex flex-wrap gap-2 pt-1">
+                  {r.voidStatus === "requested" && <Badge variant="destructive">Void requested</Badge>}
                   {r.verificationStatus === "awaiting_approval" && (
                     <Badge className="bg-amber-500 hover:bg-amber-500">Counted, needs approval</Badge>
                   )}
@@ -145,10 +148,16 @@ export default function ReviewTab({ companyId }: { companyId: number | null }) {
                     ))}
                   </ul>
                 )}
+                {r.voidStatus === "requested" && <VoidHistory record={r} />}
               </div>
-              <Button onClick={() => open(r)} data-testid={`button-verify-${r.id}`}>
-                {r.verificationStatus === "awaiting_approval" ? "Review and approve" : "Verify deposit"}
-              </Button>
+              <div className="flex flex-wrap items-center gap-2">
+                <VoidControls record={r} />
+                {r.voidStatus === "none" && (
+                  <Button onClick={() => open(r)} data-testid={`button-verify-${r.id}`}>
+                    {r.verificationStatus === "awaiting_approval" ? "Review and approve" : "Verify deposit"}
+                  </Button>
+                )}
+              </div>
             </div>
           );
         })}

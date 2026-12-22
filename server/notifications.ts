@@ -396,6 +396,62 @@ export async function notifyDepositOff(reconciliationId: number, expected: numbe
   });
 }
 
+/**
+ * A void was asked for, or done. The wording and recipients are fixed on purpose: nobody can
+ * edit or untick them. Asked for: the Owner and Company Admins. Done: the Owner and the bookkeeper.
+ */
+export async function notifyVoid(reconciliationId: number): Promise<void> {
+  const rec = await loadDeposit(reconciliationId);
+  if (!rec || rec.voidStatus === "none") return;
+  const company = await storage.getCompany(rec.companyId!);
+  if (!company) return;
+  const settings = await storage.getNotificationSettings(company.id);
+  const owner = await storage.getCompanyOwner(company.id);
+  const done = rec.voidStatus === "voided";
+
+  const asked = [...rec.voidLog].reverse().find((e) => e.action === "requested" || (e.action === "voided" && e.reason));
+  const last = rec.voidLog[rec.voidLog.length - 1];
+  const date = dayLabel(businessDay(rec.submittedAt ?? rec.createdAt, settings.timeZone));
+  const base = appUrl();
+  const message: Message = {
+    title: `TillVerify | ${clean(rec.storeName ?? "A store")}: ${done ? "deposit VOIDED" : "void requested"}`,
+    lines: [
+      done
+        ? `The close from ${date} by ${employeeOf(rec)} was voided.`
+        : `${clean(asked?.byName ?? "Someone")} asked to void the close from ${date} by ${employeeOf(rec)}.`,
+      `Deposit: ${money(finalDeposit(rec))}`,
+      ...(rec.vendorChecks.length ? [`Includes vendor checks: ${money(rec.vendorCheckTotal)}`] : []),
+      `Reason: ${clean(asked?.reason ?? "not given", 300)}`,
+      !done
+        ? "A Company Admin or the Owner needs to approve or decline it."
+        : last.reason
+          ? `Voided by ${clean(last.byName)}.`
+          : `Requested by ${clean(asked?.byName ?? "someone")}, approved by ${clean(last.byName)}.`,
+    ],
+    link: base ? { label: "Open TillVerify", url: `${base}/c/${company.slug}/review` } : undefined,
+  };
+
+  const people = new Map<string, string>(); // lower case -> as typed, so nobody is told twice
+  const add = (email: string | null | undefined) => email && people.set(email.toLowerCase(), email);
+  if (owner?.active) add(owner.email);
+  const channels: Promise<unknown>[] = [];
+  const bookkeepers: number[] = [];
+  if (done) {
+    // Paused or limited to other stores doesn't matter here.
+    for (const dest of await storage.getNotificationDestinations(company.id)) {
+      if (!dest.isBookkeeper) continue;
+      if (dest.kind !== "person") channels.push(sendChannel(dest, message));
+      else { add(dest.email); bookkeepers.push(dest.id); }
+    }
+  } else {
+    (await storage.getVoidApproverEmails(company.id)).forEach(add);
+  }
+
+  const problems = await Promise.all(Array.from(people.values(), (email) => sendDirect(settings, email, message)));
+  if (problems.length) await recordDirect(company.id, problems.find((p) => p !== null) ?? null);
+  await Promise.all(channels);
+}
+
 /** A deposit is still waiting at one of the follow-up times. */
 export async function notifyFollowUp(event: "reminder" | "overdue", rec: ReconciliationWithVendorChecks): Promise<void> {
   await broadcast(aboutDeposit(rec), only(event), { employee: employeeOf(rec) });

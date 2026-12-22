@@ -87,7 +87,7 @@ export default function Dashboard() {
   const store = stores.find((s) => s.id === storeId);
 
   const role = user?.role;
-  const isElevated = role === 'manager' || role === 'company_admin';
+  const isElevated = role === 'manager' || role === 'company_admin' || role === 'owner';
 
   // Managers and company admins get a heads-up about deposits waiting for them to verify.
   const { data: pending } = useQuery<unknown[]>({

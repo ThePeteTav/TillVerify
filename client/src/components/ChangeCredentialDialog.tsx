@@ -9,8 +9,8 @@ import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { KeyRound } from "lucide-react";
 import TwoFactorSettings from "@/components/TwoFactorSettings";
+import { MAY_USE_PASSWORD, credentialProblem } from "@shared/roles";
 
-const MAY_USE_PASSWORD = ["admin", "company_admin"];
 
 // Lets anyone change their own PIN (or, for admins, set a longer password).
 // Other devices signed in as this person are signed out when it changes.
@@ -47,7 +47,9 @@ export default function ChangeCredentialDialog() {
   });
 
   const mismatch = confirm.length > 0 && confirm !== next;
-  const looksOk = canUsePassword ? /^\d{4,5}$/.test(next) || next.length >= 12 : /^\d{4,5}$/.test(next);
+  const isCompanyOwner = user?.role === "owner";
+  const problem = credentialProblem(user?.role ?? "", next);
+  const looksOk = problem === null;
   const canSave = current.length > 0 && looksOk && next === confirm && !mutation.isPending;
 
   return (
@@ -61,7 +63,9 @@ export default function ChangeCredentialDialog() {
           <DialogHeader>
             <DialogTitle>{canUsePassword ? "Security" : "Change your PIN"}</DialogTitle>
             <DialogDescription>
-              {canUsePassword
+              {isCompanyOwner
+                ? "As the Owner you use a password of 12 or more characters."
+                : canUsePassword
                 ? "Use a 4-5 digit PIN, or a longer password (12 or more characters). A password is much harder to guess, so it is the safer choice for an admin."
                 : "Use a 4-5 digit PIN."}
             </DialogDescription>
@@ -90,9 +94,7 @@ export default function ChangeCredentialDialog() {
                 data-testid="input-new-credential"
               />
               {next.length > 0 && !looksOk && (
-                <p className="text-xs text-destructive">
-                  {canUsePassword ? "A PIN is 4-5 digits; a password needs at least 12 characters." : "A PIN is 4-5 digits."}
-                </p>
+                <p className="text-xs text-destructive">{problem}</p>
               )}
             </div>
             <div className="space-y-2">

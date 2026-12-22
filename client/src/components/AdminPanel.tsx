@@ -12,6 +12,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ArrowLeft, Building2, Plus, Trash2 } from "lucide-react";
+import { credentialProblem, isCompanyLevel } from "@shared/roles";
 import EmployeesTab from "./admin/EmployeesTab";
 import StoresTab from "./admin/StoresTab";
 import ReportsTab from "./admin/ReportsTab";
@@ -30,17 +31,25 @@ function CompanyPicker({ onPick }: { onPick: (c: Company) => void }) {
   const [name, setName] = useState("");
   const [slug, setSlug] = useState("");
   const [slugTouched, setSlugTouched] = useState(false);
+  const NO_OWNER = { name: "", loginId: "", email: "", pin: "" };
+  const [owner, setOwner] = useState(NO_OWNER);
+  // Leave the Owner blank to add one later; once any box is filled, all but the email are needed.
+  const addingOwner = Object.values(owner).some((v) => v.trim());
+  const ownerReady =
+    !addingOwner || (!!owner.name.trim() && !!owner.loginId && credentialProblem("owner", owner.pin) === null);
 
   const { data: companies = [], isLoading } = useQuery<Company[]>({ queryKey: ["/api/companies"] });
 
   const createMutation = useMutation({
-    mutationFn: async () => (await apiRequest("POST", "/api/companies", { name, slug })).json() as Promise<Company>,
+    mutationFn: async () =>
+      (await apiRequest("POST", "/api/companies", { name, slug, ...(addingOwner ? { owner } : {}) })).json() as Promise<Company>,
     onSuccess: (c) => {
       queryClient.invalidateQueries({ queryKey: ["/api/companies"] });
       setOpen(false);
       setName("");
       setSlug("");
       setSlugTouched(false);
+      setOwner(NO_OWNER);
       toast({ title: "Company added" });
       onPick(c);
     },
@@ -102,7 +111,7 @@ function CompanyPicker({ onPick }: { onPick: (c: Company) => void }) {
       </CardContent>
 
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent>
+        <DialogContent className="max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>Add Company</DialogTitle>
             <DialogDescription>Each company gets its own login page, logo and colors.</DialogDescription>
@@ -130,10 +139,41 @@ function CompanyPicker({ onPick }: { onPick: (c: Company) => void }) {
               />
               <p className="text-xs text-muted-foreground font-mono">{loginLink(slug || "…")}</p>
             </div>
+            <div className="border-t pt-4 space-y-3">
+              <div>
+                <p className="font-medium">Owner</p>
+                <p className="text-xs text-muted-foreground">
+                  Runs everything in the company except adding or removing stores. You can leave this blank and add one later.
+                  If they already own another company here, leave it blank and tick this company on their employee record.
+                </p>
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="owner-name">Name</Label>
+                <Input id="owner-name" value={owner.name} onChange={(e) => setOwner({ ...owner, name: e.target.value })}
+                  data-testid="input-owner-name" />
+              </div>
+              <div className="grid grid-cols-2 gap-4">
+                <div className="space-y-2">
+                  <Label htmlFor="owner-id">Employee ID</Label>
+                  <Input id="owner-id" inputMode="numeric" maxLength={8} value={owner.loginId}
+                    onChange={(e) => setOwner({ ...owner, loginId: e.target.value.replace(/\D/g, "") })} data-testid="input-owner-id" />
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="owner-password">Password (12+ characters)</Label>
+                  <Input id="owner-password" type="password" autoComplete="new-password" maxLength={72} value={owner.pin}
+                    onChange={(e) => setOwner({ ...owner, pin: e.target.value })} data-testid="input-owner-password" />
+                </div>
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="owner-email">Work email (for void notices)</Label>
+                <Input id="owner-email" type="email" value={owner.email}
+                  onChange={(e) => setOwner({ ...owner, email: e.target.value })} data-testid="input-owner-email" />
+              </div>
+            </div>
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setOpen(false)}>Cancel</Button>
-            <Button onClick={() => createMutation.mutate()} disabled={!name.trim() || !slug || createMutation.isPending} data-testid="button-save-company-new">
+            <Button onClick={() => createMutation.mutate()} disabled={!name.trim() || !slug || !ownerReady || createMutation.isPending} data-testid="button-save-company-new">
               {createMutation.isPending ? "Adding..." : "Add Company"}
             </Button>
           </DialogFooter>
@@ -147,7 +187,7 @@ function CompanyWorkspace({ company, backToList, startOnReview }: { company: Com
   const { user } = useAuth();
   const role = user?.role;
   const isOwner = role === "admin";
-  const canSeeCompanyTab = isOwner || role === "company_admin";
+  const canSeeCompanyTab = isCompanyLevel(role ?? "");
   // The owner browses any company; everyone else is already scoped to theirs on the server.
   const companyId = isOwner ? company.id : null;
 

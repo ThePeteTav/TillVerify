@@ -10,6 +10,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Download, Eye, Lock } from "lucide-react";
 import ReportDialog from "./ReportDialog";
+import VoidControls from "./VoidControls";
+import { Checkbox } from "@/components/ui/checkbox";
 import { versusTm } from "@shared/deposit";
 import {
   type ReconciliationRow,
@@ -38,12 +40,14 @@ export default function ReportsTab({ companyId, companyName }: { companyId: numb
   const [to, setTo] = useState("");
   const [downloading, setDownloading] = useState(false);
   const [viewing, setViewing] = useState<ReconciliationRow | null>(null);
+  const [showVoided, setShowVoided] = useState(false);
 
   const { data: stores = [] } = useQuery<StoreRow[]>({ queryKey: [withCompany("/api/stores", companyId)] });
 
   const listParams = new URLSearchParams({ limit: "200" });
   if (companyId) listParams.set("companyId", String(companyId));
   if (storeId !== "all") listParams.set("storeId", storeId);
+  if (showVoided) listParams.set("voided", "1");
   const listUrl = `/api/reconciliations?${listParams}`;
   const { data: rows = [], isLoading } = useQuery<ReconciliationRow[]>({ queryKey: [listUrl] });
 
@@ -53,6 +57,7 @@ export default function ReportsTab({ companyId, companyName }: { companyId: numb
     if (storeId !== "all") p.set("storeId", storeId);
     if (from) p.set("from", from);
     if (to) p.set("to", to);
+    if (showVoided) p.set("voided", "1");
     setDownloading(true);
     try {
       await downloadFile(`/api/export/excel?${p}`, "reconciliations.xlsx");
@@ -100,6 +105,10 @@ export default function ReportsTab({ companyId, companyName }: { companyId: numb
             <Download className="h-4 w-4 mr-2" />
             {downloading ? "Preparing..." : "Export to Excel"}
           </Button>
+          <label className="flex items-center gap-2 text-sm cursor-pointer h-10">
+            <Checkbox checked={showVoided} onCheckedChange={(v) => setShowVoided(v === true)} data-testid="checkbox-show-voided" />
+            Show voided
+          </label>
         </div>
         <p className="text-xs text-muted-foreground">
           The Excel file has one tab for each store.
@@ -128,7 +137,7 @@ export default function ReportsTab({ companyId, companyName }: { companyId: numb
                 const approved = !!r.approvedAmount && !r.locked;
                 const diff = approved ? versusTm(r) : Number(r.difference) || 0;
                 return (
-                  <TableRow key={r.id} data-testid={`row-reconciliation-${r.id}`}>
+                  <TableRow key={r.id} className={r.voidStatus === "voided" ? "opacity-60" : ""} data-testid={`row-reconciliation-${r.id}`}>
                     <TableCell>{new Date(r.createdAt).toLocaleDateString()}</TableCell>
                     <TableCell>{r.storeName ?? "—"}</TableCell>
                     <TableCell>{r.userName}</TableCell>
@@ -137,8 +146,14 @@ export default function ReportsTab({ companyId, companyName }: { companyId: numb
                       {(approved ? diff !== 0 : r.needsReview) ? <Badge variant="destructive">{diff === 0 ? "Check override" : money(diff)}</Badge> : <span className="text-muted-foreground">OK</span>}
                     </TableCell>
                     <TableCell>{r.vendorChecks.length > 0 ? `${money(r.vendorCheckTotal)} (${r.vendorChecks.length})` : "—"}</TableCell>
-                    <TableCell><VerificationBadge status={r.verificationStatus} /></TableCell>
-                    <TableCell className="text-right">
+                    <TableCell>
+                      {r.voidStatus === "voided" ? <Badge variant="destructive">Voided</Badge>
+                        : r.voidStatus === "requested" ? <Badge variant="destructive">Void requested</Badge>
+                        : <VerificationBadge status={r.verificationStatus} />}
+                    </TableCell>
+                    <TableCell className="text-right whitespace-nowrap">
+                      {/* A locked report can't be opened, so voiding it starts here */}
+                      {r.locked && <VoidControls record={r} />}
                       <Button
                         variant="outline"
                         size="sm"

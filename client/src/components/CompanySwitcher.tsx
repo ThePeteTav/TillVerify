@@ -5,7 +5,7 @@ import { apiRequest } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 
-// For a Company Admin who was assigned to more than one company: pick which one to work in.
+// For an Owner or Company Admin with more than one company: pick which one to work in.
 // Everyone else never sees this.
 export default function CompanySwitcher() {
   const { user } = useAuth();

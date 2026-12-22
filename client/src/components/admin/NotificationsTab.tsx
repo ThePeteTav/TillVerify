@@ -2,6 +2,8 @@ import { useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
+import { useAuth } from "@/hooks/useAuth";
+import { isOwnerLevel } from "@shared/roles";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -29,6 +31,7 @@ interface Recipient {
   events: string[];
   storeIds: number[];
   enabled: boolean;
+  isBookkeeper: boolean;
   lastSentAt: string | null;
   lastError: string | null;
 }
@@ -48,6 +51,7 @@ interface Settings {
 }
 
 interface Notifications {
+  owner: { name: string; email: string | null; active: boolean } | null;
   settings: Settings;
   recipients: Recipient[];
   storesWithoutManagerEmail: string[];
@@ -65,12 +69,15 @@ const TIME_ZONES = [
   ["Pacific/Honolulu", "Hawaii"],
 ];
 
-const EMPTY = { name: "", kind: "person" as Kind, email: "", webhookUrl: "", storeIds: [] as number[], enabled: true };
+const EMPTY = { name: "", kind: "person" as Kind, email: "", webhookUrl: "", storeIds: [] as number[], enabled: true, isBookkeeper: false };
 
 const toggle = <T,>(list: T[], item: T, on: boolean) => (on ? [...list, item] : list.filter((x) => x !== item));
 
 export default function NotificationsTab({ companyId }: { companyId: number | null }) {
   const { toast } = useToast();
+  const { user } = useAuth();
+  // Void notices use the connection and the bookkeeper, so only an Owner changes those.
+  const ownerLevel = isOwnerLevel(user?.role ?? "");
   const key = withCompany("/api/notifications", companyId);
   const { data, isLoading, isFetching } = useQuery<Notifications>({ queryKey: [key] });
   const { data: stores = [] } = useQuery<StoreRow[]>({ queryKey: [withCompany("/api/stores", companyId)] });
@@ -111,6 +118,7 @@ export default function NotificationsTab({ companyId }: { companyId: number | nu
         kind: form.kind,
         storeIds: form.storeIds,
         enabled: form.enabled,
+        ...(ownerLevel ? { isBookkeeper: form.isBookkeeper } : {}),
         ...(form.kind === "person" ? { email: form.email } : { webhookUrl: form.webhookUrl || undefined }),
       };
       if (editing) return apiRequest("PUT", `/api/notifications/${editing.id}`, body);
@@ -149,7 +157,8 @@ export default function NotificationsTab({ companyId }: { companyId: number | nu
   if (isLoading || !data) {
     return <Card><CardContent className="py-6 text-muted-foreground">Loading...</CardContent></Card>;
   }
-  const { settings, recipients, storesWithoutManagerEmail } = data;
+  const { owner, settings, recipients, storesWithoutManagerEmail } = data;
+  const bookkeepers = recipients.filter((r) => r.isBookkeeper);
   const saving = saveSettings.isPending || tickRecipient.isPending || isFetching;
   const slack = settings.dmService === "slack";
   const linkHint = slack ? settings.slackTokenHint : settings.dmWebhookHint;
@@ -157,10 +166,15 @@ export default function NotificationsTab({ companyId }: { companyId: number | nu
   const startAdd = () => { setEditing(null); setForm(EMPTY); setOpen(true); };
   const startEdit = (r: Recipient) => {
     setEditing(r);
-    setForm({ name: r.name, kind: r.kind, email: r.email ?? "", webhookUrl: "", storeIds: r.storeIds, enabled: r.enabled });
+    setForm({
+      name: r.name, kind: r.kind, email: r.email ?? "", webhookUrl: "", storeIds: r.storeIds, enabled: r.enabled,
+      isBookkeeper: r.isBookkeeper,
+    });
     setOpen(true);
   };
   const needsLink = form.kind !== "person" && (!editing || editing.kind !== form.kind);
+  // The bookkeeper's address is the Owner's to change.
+  const fixedAddress = !ownerLevel && !!editing?.isBookkeeper;
   const canSave =
     form.name.trim() && (form.kind === "person" ? form.email.trim() : !needsLink || form.webhookUrl.trim());
 
@@ -190,9 +204,10 @@ export default function NotificationsTab({ companyId }: { companyId: number | nu
           </p>
         </CardHeader>
         <CardContent className="space-y-4">
+          {!ownerLevel && <p className="text-sm text-muted-foreground">Only the Owner can change this setup.</p>}
           <div className="space-y-2 max-w-xs">
             <Label>Send direct messages with</Label>
-            <Select value={settings.dmService} onValueChange={(v) => { setLink(""); saveSettings.mutate({ dmService: v }); }}>
+            <Select disabled={!ownerLevel} value={settings.dmService} onValueChange={(v) => { setLink(""); saveSettings.mutate({ dmService: v }); }}>
               <SelectTrigger data-testid="select-dm-service"><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="teams">Microsoft Teams</SelectItem>
@@ -207,7 +222,7 @@ export default function NotificationsTab({ companyId }: { companyId: number | nu
               {linkHint ? " (saved; paste a new one to replace it)" : " (not set up yet)"}
             </Label>
             <div className="flex gap-2">
-              <Input id="dm-link" type="password" autoComplete="off" value={link} placeholder={linkHint ?? ""}
+              <Input id="dm-link" type="password" autoComplete="off" value={link} placeholder={linkHint ?? ""} disabled={!ownerLevel}
                 onChange={(e) => setLink(e.target.value)} data-testid="input-dm-link" />
               <Button disabled={!link.trim() || saveSettings.isPending}
                 onClick={() => saveSettings.mutate(slack ? { slackToken: link } : { dmWebhookUrl: link }, { onSuccess: () => setLink("") })}
@@ -291,6 +306,7 @@ export default function NotificationsTab({ companyId }: { companyId: number | nu
                       <div className="text-xs font-normal text-muted-foreground">
                         <Badge variant="secondary">{KIND_LABEL[r.kind]}</Badge>
                         {!r.enabled && <Badge variant="outline" className="ml-1">Paused</Badge>}
+                        {r.isBookkeeper && <Badge variant="outline" className="ml-1">Bookkeeper</Badge>}
                       </div>
                       <div className="flex justify-center">
                         <Button variant="ghost" size="icon" aria-label={`Send a test to ${r.name}`} title="Send test"
@@ -300,10 +316,12 @@ export default function NotificationsTab({ companyId }: { companyId: number | nu
                         <Button variant="ghost" size="icon" aria-label={`Edit ${r.name}`} title="Edit" onClick={() => startEdit(r)}>
                           <Pencil className="h-4 w-4" />
                         </Button>
-                        <Button variant="ghost" size="icon" aria-label={`Delete ${r.name}`} title="Remove"
-                          onClick={() => { if (confirm(`Stop sending to ${r.name} and remove them?`)) remove.mutate(r.id); }}>
-                          <Trash2 className="h-4 w-4" />
-                        </Button>
+                        {(ownerLevel || !r.isBookkeeper) && (
+                          <Button variant="ghost" size="icon" aria-label={`Delete ${r.name}`} title="Remove"
+                            onClick={() => { if (confirm(`Stop sending to ${r.name} and remove them?`)) remove.mutate(r.id); }}>
+                            <Trash2 className="h-4 w-4" />
+                          </Button>
+                        )}
                       </div>
                       {r.lastError && <div className="text-xs font-normal text-destructive">{r.lastError}</div>}
                     </th>
@@ -343,6 +361,30 @@ export default function NotificationsTab({ companyId }: { companyId: number | nu
               No manager with a work email at: {storesWithoutManagerEmail.join(", ")}. Add it on the Employees tab, or those
               stores' manager messages reach nobody.
             </p>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Voided deposits</CardTitle>
+          <p className="text-sm text-muted-foreground">
+            The Owner and the bookkeeper are always told. This message can't be edited or switched off.
+          </p>
+        </CardHeader>
+        <CardContent className="space-y-1 text-sm" data-testid="void-recipients">
+          <p className={owner?.active && owner.email ? "" : "text-destructive"}>
+            Owner: {!owner ? "none set for this company, so they can't be told"
+              : !owner.email ? `${owner.name} has no work email, so they can't be told`
+              : !owner.active ? `${owner.name} is inactive, so they aren't told`
+              : `${owner.name} (${owner.email})`}
+          </p>
+          <p className={bookkeepers.length ? "" : "text-destructive"}>
+            Bookkeeper: {bookkeepers.length ? bookkeepers.map((b) => b.name).join(", ")
+              : "not chosen. Edit a recipient and tick \"This is the bookkeeper\""}
+          </p>
+          {!linkHint && (
+            <p className="text-destructive">Direct messages aren't set up, so nobody can be messaged directly yet.</p>
           )}
         </CardContent>
       </Card>
@@ -418,7 +460,7 @@ export default function NotificationsTab({ companyId }: { companyId: number | nu
               </div>
               <div className="space-y-2">
                 <Label>Type</Label>
-                <Select value={form.kind} onValueChange={(v) => setForm({ ...form, kind: v as Kind })}>
+                <Select disabled={fixedAddress} value={form.kind} onValueChange={(v) => setForm({ ...form, kind: v as Kind })}>
                   <SelectTrigger data-testid="select-recipient-kind"><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="person">Person (direct message)</SelectItem>
@@ -431,7 +473,7 @@ export default function NotificationsTab({ companyId }: { companyId: number | nu
             {form.kind === "person" ? (
               <div className="space-y-2">
                 <Label htmlFor="n-email">Work email</Label>
-                <Input id="n-email" type="email" value={form.email}
+                <Input id="n-email" type="email" value={form.email} disabled={fixedAddress}
                   onChange={(e) => setForm({ ...form, email: e.target.value })} data-testid="input-recipient-email" />
                 <p className="text-xs text-muted-foreground">
                   The email on their {slack ? "Slack" : "Microsoft"} account. Uses the direct-message setup above.
@@ -440,7 +482,7 @@ export default function NotificationsTab({ companyId }: { companyId: number | nu
             ) : (
               <div className="space-y-2">
                 <Label htmlFor="n-url">Webhook link{needsLink ? "" : " (leave blank to keep)"}</Label>
-                <Input id="n-url" type="password" autoComplete="off" value={form.webhookUrl}
+                <Input id="n-url" type="password" autoComplete="off" value={form.webhookUrl} disabled={fixedAddress}
                   onChange={(e) => setForm({ ...form, webhookUrl: e.target.value })} data-testid="input-recipient-url" />
                 <p className="text-xs text-muted-foreground">
                   {form.kind === "teams"
@@ -462,6 +504,13 @@ export default function NotificationsTab({ companyId }: { companyId: number | nu
                   ))}
                 </div>
               </div>
+            )}
+            {ownerLevel && (
+              <label className="flex items-center gap-3 cursor-pointer">
+                <Checkbox checked={form.isBookkeeper} onCheckedChange={(v) => setForm({ ...form, isBookkeeper: v === true })}
+                  data-testid="checkbox-bookkeeper" />
+                <span className="text-sm">This is the bookkeeper (always told about voided deposits)</span>
+              </label>
             )}
             <label className="flex items-center gap-3 cursor-pointer">
               <Checkbox checked={form.enabled} onCheckedChange={(v) => setForm({ ...form, enabled: v === true })} />
