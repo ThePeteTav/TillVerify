@@ -10,7 +10,7 @@ import {
   companySchema,
   companyBrandingSchema,
   vendorCheckSchema,
-  verifySchema,
+  verifySchema, approveSchema,
   notificationSchema,
   notificationSettingsSchema,
   type Employee,
@@ -24,8 +24,9 @@ import { generateReconciliationPDF, generateStoreWorkbook } from "./reportGenera
 import { submitToGoogleSheets } from "./googleSheets";
 import {
   webhookProblem, slackTokenProblem, sealWebhook, sealDmLink, sealSlackToken, sendTest, sendTestDirect,
-  notifyCloseSubmitted, notifyVerified, notifyDepositOff, inBackground,
+  notifyCloseSubmitted, notifyApproved, notifyDepositOff, inBackground,
 } from "./notifications";
+import { closerTotal, finalDeposit, tmSales } from "@shared/deposit";
 
 const PLATFORM = ["admin"]; // the platform owner (you)
 const COMPANY_LEVEL = ["admin", "company_admin"];
@@ -99,6 +100,7 @@ function redactForStaff<T extends ReconciliationWithVendorChecks>(rec: T) {
     difference, expectedCash, needsReview, checkMismatchOverride,
     verificationStatus, verifiedAt, verifiedBy, verifiedByName,
     verifyCount1, verifyCount2, verificationNote,
+    approvedAt, approvedBy, approvedByName, approvedAmount, approvalReason, approvalNote, changeLog,
     ...safe
   } = rec;
   return safe;
@@ -662,30 +664,119 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!rec.isSubmitted) return res.status(400).json({ error: "This deposit hasn't been submitted yet." });
       if (rec.verificationStatus !== "pending") return res.status(400).json({ error: "This deposit was already verified." });
 
-      const checks = [rec.check1Amount, rec.check2Amount, rec.check3Amount].reduce((sum, v) => sum + num(v), 0);
-      const expected = cents((num(rec.cashCount) - num(rec.startingCash)) + checks + rec.vendorCheckTotal);
+      const expected = closerTotal(rec);
       const matches = (n: number) => Math.abs(n - expected) < 0.005;
       const who = { verifiedBy: emp.id, verifiedByName: emp.name };
 
-      if (matches(body.count1)) {
-        await storage.saveVerification(rec.id, { ...who, status: "verified", count1: body.count1 });
-        inBackground(notifyVerified(rec.id, emp.name));
-        return res.json({ result: "verified" });
-      }
-      if (body.count2 === undefined) {
-        return res.json({ result: "recount_needed" });
-      }
-      if (matches(body.count2)) {
-        await storage.saveVerification(rec.id, { ...who, status: "verified", count1: body.count1, count2: body.count2, note: body.note });
-        inBackground(notifyVerified(rec.id, emp.name));
-        return res.json({ result: "verified", firstCountWasOff: true });
-      }
-      if (!body.note?.trim()) {
+      // The bag can match the closer's count while that count doesn't match TM. Either way of
+      // being off goes on to approval, where the figures are shown for the first time.
+      const record = async (counts: { count1: number; count2?: number; note?: string }, bagMatched: boolean) => {
+        const status = bagMatched && !rec.needsReview ? "verified" : "awaiting_approval";
+        await storage.saveVerification(rec.id, { ...who, ...counts, status });
+        if (status === "verified") {
+          inBackground(notifyApproved(rec.id));
+          return res.json({ result: "verified", firstCountWasOff: counts.count2 !== undefined });
+        }
+        const bag = counts.count2 ?? counts.count1;
+        if (!bagMatched) inBackground(notifyDepositOff(rec.id, expected, bag, emp.name, counts.note ?? ""));
+        return res.json({ result: "approval_needed", bagMatched, record: await storage.getReconciliation(rec.id) });
+      };
+
+      if (matches(body.count1)) return await record({ count1: body.count1 }, true);
+      if (body.count2 === undefined) return res.json({ result: "recount_needed" });
+      const counts = { count1: body.count1, count2: body.count2, note: body.note?.trim() };
+      if (matches(body.count2)) return await record(counts, true);
+      if (!counts.note) {
         return res.status(400).json({ error: "Add a note about what you think happened.", code: "NOTE_REQUIRED" });
       }
-      await storage.saveVerification(rec.id, { ...who, status: "confirmed_off", count1: body.count1, count2: body.count2, note: body.note.trim() });
-      inBackground(notifyDepositOff(rec.id, expected, body.count2, emp.name, body.note.trim()));
-      res.json({ result: "confirmed_off", expected, difference: cents(body.count2 - expected) });
+      await record(counts, false);
+    } catch (error: any) {
+      res.status(400).json({ error: errorMessage(error) });
+    }
+  });
+
+  // Sign off a deposit that was off, fixing typed amounts if need be. A store manager may
+  // approve once; after that only a Company Admin or the platform owner can correct it.
+  app.post("/api/reconciliations/:id/approve", isAuthenticated, requireRole(STAFF_ADMINS), async (req: any, res) => {
+    try {
+      const emp: Employee = req.employee;
+      const body = approveSchema.parse(req.body);
+      const rec = await storage.getReconciliation(parseInt(req.params.id));
+      if (!rec) return res.status(404).json({ error: "Reconciliation not found" });
+      if (!(await canSeeReconciliation(emp, rec))) return res.status(403).json({ error: "Forbidden" });
+      if (rec.userId === emp.id) return res.status(403).json({ error: "Someone else needs to approve your deposit." });
+      if (!rec.isSubmitted) return res.status(400).json({ error: "This deposit hasn't been submitted yet." });
+      if (rec.verificationStatus === "pending") return res.status(400).json({ error: "Count the deposit bag first." });
+      const correction = rec.verificationStatus !== "awaiting_approval";
+      if (correction && emp.role === "manager") {
+        return res.status(403).json({ error: "This deposit is already approved. Ask a Company Admin to change it." });
+      }
+
+      const changes: { field: string; from: number; to: number }[] = [];
+      const patch: Record<string, unknown> = {};
+      const fields = [
+        ["cashSales", "TM cash"], ["checkSales", "TM checks"], ["cashOut", "Cash out"],
+        ["check1Amount", "Check 1"], ["check2Amount", "Check 2"], ["check3Amount", "Check 3"],
+      ] as const;
+      for (const [key, label] of fields) {
+        const next = body[key];
+        if (next === undefined || cents(next) === cents(num(rec[key]))) continue;
+        changes.push({ field: label, from: num(rec[key]), to: cents(next) });
+        patch[key] = next.toFixed(2);
+      }
+      const vendorAmounts: { id: number; amount: number }[] = [];
+      for (const v of body.vendorChecks ?? []) {
+        const current = rec.vendorChecks.find((c) => c.id === v.id);
+        if (!current) return res.status(400).json({ error: "That vendor check isn't on this deposit." });
+        if (cents(v.amount) === cents(num(current.amount))) continue;
+        changes.push({ field: `Vendor check #${current.checkNumber}`, from: num(current.amount), to: cents(v.amount) });
+        vendorAmounts.push({ id: v.id, amount: v.amount });
+      }
+
+      const amount = cents(body.amount);
+      if (correction && cents(finalDeposit(rec)) !== amount) {
+        changes.push({ field: "Approved deposit", from: finalDeposit(rec), to: amount });
+      }
+
+      // Keep the stored comparison in step with any corrected figures
+      const fixed = {
+        ...rec,
+        ...patch,
+        vendorCheckTotal: cents(
+          rec.vendorChecks.reduce((sum, c) => sum + (vendorAmounts.find((v) => v.id === c.id)?.amount ?? num(c.amount)), 0),
+        ),
+        approvedAmount: null,
+      };
+      const note = body.note || null;
+      const now = new Date();
+      const saved = await storage.saveApproval(
+        rec.id,
+        rec.verificationStatus,
+        {
+          ...patch,
+          expectedCash: (num(rec.startingCash) + num(fixed.cashSales) - num(fixed.cashOut)).toFixed(2),
+          difference: (closerTotal(fixed) - fixed.vendorCheckTotal - tmSales(fixed)).toFixed(2),
+          verificationStatus: "approved",
+          approvedAt: now,
+          approvedBy: emp.id,
+          approvedByName: emp.name,
+          approvedAmount: amount.toFixed(2),
+          approvalReason: body.reason,
+          approvalNote: note,
+          changeLog: [
+            ...rec.changeLog,
+            {
+              at: now.toISOString(), byId: emp.id, byName: emp.name,
+              kind: correction ? "correction" : "approval", amount, reason: body.reason, note, changes,
+            },
+          ],
+        },
+        vendorAmounts,
+      );
+      if (!saved) return res.status(409).json({ error: "Someone else just changed this deposit. Close and open it again." });
+
+      inBackground(notifyApproved(rec.id, { correction, previousTotal: finalDeposit(rec) }));
+      res.json({ result: "approved" });
     } catch (error: any) {
       res.status(400).json({ error: errorMessage(error) });
     }

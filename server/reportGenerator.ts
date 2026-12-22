@@ -1,8 +1,9 @@
 import { jsPDF } from 'jspdf';
 import * as XLSX from 'xlsx';
-import type { Reconciliation, ReconciliationWithVendorChecks } from '@shared/schema';
+import type { ReconciliationWithVendorChecks } from '@shared/schema';
+import { reasonLabel, versusTm } from '@shared/deposit';
 
-export function generateReconciliationPDF(reconciliation: Reconciliation, companyLogo?: string | null): Buffer {
+export function generateReconciliationPDF(reconciliation: ReconciliationWithVendorChecks, companyLogo?: string | null): Buffer {
   const doc = new jsPDF();
   const pageWidth = doc.internal.pageSize.getWidth();
   const leftCol = 15;
@@ -138,6 +139,20 @@ export function generateReconciliationPDF(reconciliation: Reconciliation, compan
   }
   doc.setTextColor(0, 0, 0);
   
+  if (reconciliation.approvedAmount) {
+    yPos += 7;
+    const off = versusTm(reconciliation);
+    doc.text(
+      `Approved deposit: $${parseFloat(reconciliation.approvedAmount).toFixed(2)} (short/over vs TM: ${off < 0 ? '-' : ''}$${Math.abs(off).toFixed(2)})`,
+      leftCol, yPos,
+    );
+    if (reconciliation.approvedByName) {
+      yPos += 5;
+      const reason = reasonLabel(reconciliation.approvalReason);
+      doc.text(`Approved by ${reconciliation.approvedByName}${reason ? ` - ${reason}` : ''}`, leftCol, yPos);
+    }
+  }
+
   if (reconciliation.notes) {
     yPos += 10;
     doc.setFontSize(11);
@@ -154,6 +169,8 @@ export function generateReconciliationPDF(reconciliation: Reconciliation, compan
 const VERIFICATION_LABEL: Record<string, string> = {
   pending: 'Waiting for manager',
   verified: 'Verified',
+  awaiting_approval: 'Waiting for approval',
+  approved: 'Approved',
   confirmed_off: 'Confirmed off',
   not_required: 'n/a (before verification)',
 };
@@ -236,6 +253,15 @@ function toExcelRow(r: ReconciliationWithVendorChecks) {
       'Morning Count 1': r.verifyCount1 ? parseFloat(r.verifyCount1) : '',
       'Morning Count 2': r.verifyCount2 ? parseFloat(r.verifyCount2) : '',
       'Verification Note': r.verificationNote || '',
+      'Approved Deposit': r.approvedAmount ? parseFloat(r.approvedAmount) : '',
+      'Approved Short/Over vs TM': r.approvedAmount ? versusTm(r) : '',
+      'Approved By': r.approvedByName || '',
+      'Approved At': r.approvedAt ? r.approvedAt.toISOString() : '',
+      'Approval Reason': reasonLabel(r.approvalReason),
+      'Approval Note': r.approvalNote || '',
+      'Changes': r.changeLog
+        .flatMap((e) => e.changes.map((c) => `${c.field}: $${c.from.toFixed(2)} to $${c.to.toFixed(2)} (${e.byName})`))
+        .join('; '),
       '       ': '',
       'Notes': r.notes || '',
     };

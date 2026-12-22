@@ -492,7 +492,11 @@ export class DatabaseStorage {
     if (filter.from) conditions.push(gte(reconciliations.createdAt, filter.from));
     if (filter.to) conditions.push(lte(reconciliations.createdAt, filter.to));
     if (filter.pendingReview) {
-      conditions.push(eq(reconciliations.isSubmitted, true), eq(reconciliations.verificationStatus, 'pending'));
+      // Still to be counted, or counted and waiting for approval
+      conditions.push(
+        eq(reconciliations.isSubmitted, true),
+        inArray(reconciliations.verificationStatus, ['pending', 'awaiting_approval']),
+      );
     }
     const rows = await db
       .select()
@@ -513,7 +517,7 @@ export class DatabaseStorage {
   async saveVerification(
     id: number,
     data: {
-      status: 'verified' | 'confirmed_off';
+      status: 'verified' | 'awaiting_approval';
       verifiedBy: string;
       verifiedByName: string;
       count1: number;
@@ -531,8 +535,34 @@ export class DatabaseStorage {
         verifyCount1: data.count1.toFixed(2),
         verifyCount2: data.count2 === undefined ? null : data.count2.toFixed(2),
         verificationNote: data.note || null,
+        // A count that matched needs no separate approval
+        approvedAmount: data.status === 'verified' ? (data.count2 ?? data.count1).toFixed(2) : null,
       })
       .where(eq(reconciliations.id, id));
+  }
+
+  /** Saves an approval or correction, unless someone else changed the deposit's status first. */
+  async saveApproval(
+    id: number,
+    expectedStatus: string,
+    patch: Partial<typeof reconciliations.$inferInsert>,
+    vendorAmounts: { id: number; amount: number }[],
+  ): Promise<boolean> {
+    return db.transaction(async (tx) => {
+      const updated = await tx
+        .update(reconciliations)
+        .set(patch)
+        .where(and(eq(reconciliations.id, id), eq(reconciliations.verificationStatus, expectedStatus)))
+        .returning({ id: reconciliations.id });
+      if (!updated.length) return false;
+      for (const v of vendorAmounts) {
+        await tx
+          .update(vendorChecks)
+          .set({ amount: v.amount.toFixed(2) })
+          .where(and(eq(vendorChecks.id, v.id), eq(vendorChecks.reconciliationId, id)));
+      }
+      return true;
+    });
   }
 }
 

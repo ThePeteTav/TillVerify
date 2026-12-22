@@ -20,9 +20,9 @@ export const EVENT_INFO: Record<NotificationEvent, { label: string; help: string
   count_off: { label: "Count is off at close", help: "Sent instead of \u201cready to verify\u201d when the close is short or over.", button: "Verify this deposit" },
   reminder: { label: "Reminder: not verified yet", help: "The next open day, at the reminder time.", button: "Verify this deposit" },
   overdue: { label: "Not verified by end of day", help: "That same day, at the end-of-day time.", button: "Open TillVerify" },
-  deposit_off: { label: "Deposit is off after recount", help: "The morning count still didn't match.", button: "Open TillVerify" },
-  verified: { label: "Deposit verified", help: "The morning count matched.", button: null },
-  vendor_check: { label: "Vendor check in deposit", help: "Lists the checks. No verify button.", button: null },
+  deposit_off: { label: "Deposit is off after recount", help: "The morning count still didn't match. Sent before approval.", button: "Open TillVerify" },
+  verified: { label: "Deposit approved", help: "The count matched, or an off deposit was approved.", button: null },
+  vendor_check: { label: "Vendor check in deposit", help: "Sent once the deposit is approved, with the amounts. No verify button.", button: null },
   no_close: { label: "No close submitted", help: "An open day with no close by the expected time.", button: null },
 };
 
@@ -33,12 +33,20 @@ export const FIELD_HELP: Record<string, { label: string; sample: string }> = {
   short_over: { label: "Short or over amount", sample: "SHORT by $10.00" },
   check_warning: { label: "Warning if a check total was overridden", sample: "Check sales didn't match the checks entered (submitted anyway)." },
   verifier: { label: "Who counted the bag", sample: "Sam M" },
-  expected: { label: "Expected deposit", sample: "$1,240.00" },
+  expected: { label: "What the closer counted", sample: "$1,240.00" },
   counted: { label: "Counted in the bag", sample: "$1,230.00" },
   difference: { label: "How far off the bag is", sample: "short $10.00" },
   note: { label: "Manager's note", sample: "Recounted twice, a ten is missing." },
-  vendor_list: { label: "List of vendor checks", sample: "O'Reilly Auto Parts #5335181, $5,483.25\nNAPA #20481, $310.00" },
+  vendor_list: { label: "List of vendor checks", sample: "O'Reilly Auto Parts #5335181: $5,483.25\nNAPA #20481: $310.00" },
   vendor_total: { label: "Vendor check total", sample: "$5,793.25" },
+  tm_cash: { label: "TM cash sales", sample: "$412.00" },
+  tm_checks: { label: "TM check sales", sample: "$828.00" },
+  cash_out_line: { label: "Cash paid out, shown only if there was any", sample: "" },
+  tm_subtotal: { label: "TM subtotal", sample: "$1,240.00" },
+  total_deposit: { label: "Total deposit", sample: "$7,023.25" },
+  difference_line: { label: "Short or over vs TM, shown only if there is any", sample: "Short or over vs TM: SHORT $10.00" },
+  approved_amount: { label: "Approved deposit amount", sample: "$7,023.25" },
+  reason_line: { label: "Reason, shown only if it was approved as off", sample: "Reason: Counting error" },
 };
 
 // The expected deposit is only offered after the bag has been counted, so the count stays blind.
@@ -48,8 +56,11 @@ export const EVENT_FIELDS: Record<NotificationEvent, string[]> = {
   reminder: ["store", "employee", "date"],
   overdue: ["store", "employee", "date"],
   deposit_off: ["store", "employee", "date", "verifier", "expected", "counted", "difference", "note"],
-  verified: ["store", "employee", "date", "verifier"],
-  vendor_check: ["store", "employee", "date", "vendor_list", "vendor_total"],
+  verified: ["store", "employee", "date", "verifier", "approved_amount", "difference_line", "reason_line"],
+  vendor_check: [
+    "store", "employee", "date", "tm_cash", "tm_checks", "cash_out_line", "tm_subtotal",
+    "vendor_list", "vendor_total", "difference_line", "total_deposit",
+  ],
   no_close: ["store", "date"],
 };
 
@@ -60,12 +71,15 @@ export const DEFAULT_TEMPLATES: Record<NotificationEvent, MessageTemplate> = {
   overdue: { title: "TillVerify | {store}: deposit NOT verified", body: "The close from {date} by {employee} still wasn't verified by the end of the day." },
   deposit_off: {
     title: "TillVerify | {store}: deposit is OFF",
-    body: "Verified by {verifier}. Close submitted by {employee}.\nExpected {expected}, counted {counted} ({difference}).\nNote: {note}",
+    body: "Counted by {verifier}. Close submitted by {employee}.\nCloser counted {expected}, bag has {counted} ({difference}).\nNote: {note}\nWaiting for approval.",
   },
-  verified: { title: "TillVerify | {store}: deposit verified", body: "{verifier} verified the close from {date}. The bag matched." },
+  verified: {
+    title: "TillVerify | {store}: deposit approved",
+    body: "{verifier} approved the close from {date}.\nDeposit: {approved_amount}\n{difference_line}\n{reason_line}",
+  },
   vendor_check: {
     title: "TillVerify | {store}: vendor check added to deposit",
-    body: "{vendor_list}\nThis deposit includes {vendor_total} in vendor checks that won't be on the TM end-of-day.\nAdded by {employee}.",
+    body: "Deposit date: {date}\nClosed by: {employee}\nTM cash: {tm_cash}\nTM checks: {tm_checks}\n{cash_out_line}\nTM subtotal: {tm_subtotal}\nVendor checks:\n{vendor_list}\nVendor check total: {vendor_total}\n{difference_line}\nTOTAL DEPOSIT: {total_deposit}",
   },
   no_close: { title: "TillVerify | {store}: no close submitted", body: "Nobody has submitted a close for {date}." },
 };

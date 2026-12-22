@@ -132,6 +132,18 @@ export const settings = pgTable("settings", {
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });
 
+/** One approval or later correction of a deposit, with the values it replaced. */
+export interface DepositChange {
+  at: string;
+  byId: string;
+  byName: string;
+  kind: "approval" | "correction";
+  amount: number;
+  reason: string;
+  note: string | null;
+  changes: { field: string; from: number; to: number }[];
+}
+
 export const reconciliations = pgTable("reconciliations", {
   id: serial("id").primaryKey(),
   userId: varchar("user_id").notNull(),
@@ -185,7 +197,8 @@ export const reconciliations = pgTable("reconciliations", {
   needsReview: boolean("needs_review").notNull().default(false),
   checkMismatchOverride: boolean("check_mismatch_override").notNull().default(false),
 
-  // Morning deposit verification: 'pending' | 'verified' | 'confirmed_off' | 'not_required'
+  // Morning deposit verification: 'pending' (not counted) | 'verified' (matched) | 'awaiting_approval'
+  // (counted, something is off) | 'approved' | 'not_required' | 'confirmed_off' (before approvals)
   verificationStatus: text("verification_status").notNull().default('pending'),
   verifiedAt: timestamp("verified_at"),
   verifiedBy: varchar("verified_by"),
@@ -193,6 +206,15 @@ export const reconciliations = pgTable("reconciliations", {
   verifyCount1: decimal("verify_count1", { precision: 10, scale: 2 }),
   verifyCount2: decimal("verify_count2", { precision: 10, scale: 2 }),
   verificationNote: text("verification_note"),
+
+  // The amount the deposit was signed off at, and every change made while doing so
+  approvedAt: timestamp("approved_at"),
+  approvedBy: varchar("approved_by"),
+  approvedByName: text("approved_by_name"),
+  approvedAmount: decimal("approved_amount", { precision: 10, scale: 2 }),
+  approvalReason: text("approval_reason"),
+  approvalNote: text("approval_note"),
+  changeLog: jsonb("change_log").$type<DepositChange[]>().notNull().default(sql`'[]'::jsonb`),
 
   createdAt: timestamp("created_at").notNull().defaultNow(),
 });
@@ -347,9 +369,35 @@ export const verifySchema = z.object({
   note: z.string().optional(),
 });
 
+const dollars = z.coerce.number().min(0, "Amounts can't be negative").max(99_999_999);
+
+export const approveSchema = z.object({
+  amount: dollars,
+  reason: z.enum(["counting_error", "tm_entry_error", "money_missing", "other"], {
+    errorMap: () => ({ message: "Pick a reason" }),
+  }),
+  note: z.string().trim().max(500).optional(),
+  // Typos being fixed; anything left out stays as it was
+  cashSales: dollars.optional(),
+  checkSales: dollars.optional(),
+  cashOut: dollars.optional(),
+  check1Amount: dollars.optional(),
+  check2Amount: dollars.optional(),
+  check3Amount: dollars.optional(),
+  vendorChecks: z.array(z.object({ id: z.number().int(), amount: dollars })).max(50).optional(),
+}).refine((v) => v.reason !== "other" || !!v.note, { message: "Add a note to explain", path: ["note"] });
+
 export const insertReconciliationSchema = createInsertSchema(reconciliations).omit({
   id: true,
   createdAt: true,
+  // Only approval sets these
+  approvedAt: true,
+  approvedBy: true,
+  approvedByName: true,
+  approvedAmount: true,
+  approvalReason: true,
+  approvalNote: true,
+  changeLog: true,
 }).extend({
   cashSales: z.preprocess((val) => String(val), z.string()),
   checkSales: z.preprocess((val) => String(val), z.string()),

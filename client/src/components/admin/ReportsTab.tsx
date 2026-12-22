@@ -10,6 +10,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Download, Eye, Lock } from "lucide-react";
 import ReportDialog from "./ReportDialog";
+import { versusTm } from "@shared/deposit";
 import {
   type ReconciliationRow,
   type StoreRow,
@@ -23,6 +24,8 @@ export function VerificationBadge({ status }: { status: ReconciliationRow["verif
   switch (status) {
     case "verified": return <Badge className="bg-green-600 hover:bg-green-600">Verified</Badge>;
     case "confirmed_off": return <Badge variant="destructive">Confirmed off</Badge>;
+    case "awaiting_approval": return <Badge className="bg-amber-500 hover:bg-amber-500">Needs approval</Badge>;
+    case "approved": return <Badge className="bg-green-600 hover:bg-green-600">Approved</Badge>;
     case "pending": return <Badge variant="outline">Waiting</Badge>;
     default: return <span className="text-muted-foreground">—</span>;
   }
@@ -121,7 +124,9 @@ export default function ReportsTab({ companyId, companyName }: { companyId: numb
             </TableHeader>
             <TableBody>
               {rows.map((r) => {
-                const diff = Number(r.difference) || 0;
+                // Once approved, compare the approved amount rather than the closer's count
+                const approved = !!r.approvedAmount && !r.locked;
+                const diff = approved ? versusTm(r) : Number(r.difference) || 0;
                 return (
                   <TableRow key={r.id} data-testid={`row-reconciliation-${r.id}`}>
                     <TableCell>{new Date(r.createdAt).toLocaleDateString()}</TableCell>
@@ -129,7 +134,7 @@ export default function ReportsTab({ companyId, companyName }: { companyId: numb
                     <TableCell>{r.userName}</TableCell>
                     <TableCell>{r.locked ? <span className="text-muted-foreground">Locked</span> : money(Number(r.cashCount) - Number(r.startingCash))}</TableCell>
                     <TableCell>
-                      {r.needsReview ? <Badge variant="destructive">{diff === 0 ? "Check override" : money(diff)}</Badge> : <span className="text-muted-foreground">OK</span>}
+                      {(approved ? diff !== 0 : r.needsReview) ? <Badge variant="destructive">{diff === 0 ? "Check override" : money(diff)}</Badge> : <span className="text-muted-foreground">OK</span>}
                     </TableCell>
                     <TableCell>{r.vendorChecks.length > 0 ? `${money(r.vendorCheckTotal)} (${r.vendorChecks.length})` : "—"}</TableCell>
                     <TableCell><VerificationBadge status={r.verificationStatus} /></TableCell>

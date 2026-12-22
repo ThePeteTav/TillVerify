@@ -50,6 +50,13 @@
       "when": 1797954456304,
       "tag": "0006_notification_recipients",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1797959427846,
+      "tag": "0007_deposit_approval",
+      "breakpoints": true
     }
   ]
 }

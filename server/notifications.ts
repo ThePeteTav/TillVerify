@@ -9,6 +9,7 @@ import type {
   NotificationDestination, NotificationSettings, ReconciliationWithVendorChecks, Store,
 } from "@shared/schema";
 import { DEFAULT_TEMPLATES, EVENT_INFO, renderTemplate, type NotificationEvent } from "@shared/notificationTemplates";
+import { finalDeposit, reasonLabel, tmSales, versusTm } from "@shared/deposit";
 
 type Service = "teams" | "slack";
 const SERVICE_NAME: Record<Service, string> = { teams: "Teams", slack: "Slack" };
@@ -55,7 +56,7 @@ interface Message {
 }
 
 // Names typed by people are stripped of characters that could turn into links or mentions.
-const clean = (value: string) => value.replace(/[\[\]()<>|`*_~]/g, "").replace(/\s+/g, " ").trim().slice(0, 80);
+const clean = (value: string, max = 80) => value.replace(/[\[\]()<>|`*_~]/g, "").replace(/\s+/g, " ").trim().slice(0, max);
 const money = (n: number) => `$${Math.abs(n).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
 function slackText(m: Message): string {
@@ -213,7 +214,7 @@ type Choose = (ticked: string[]) => NotificationEvent | undefined;
 const only = (event: NotificationEvent): Choose => (ticked) => (ticked.includes(event) ? event : undefined);
 
 /** Sends each recipient ticked for this one message: the store's managers, people, then channels. */
-async function broadcast(subject: Subject, choose: Choose, values: Record<string, string> = {}) {
+async function broadcast(subject: Subject, choose: Choose, values: Record<string, string> = {}, updated = false) {
   const company = await storage.getCompany(subject.companyId);
   if (!company) return;
   const settings = await storage.getNotificationSettings(company.id);
@@ -225,8 +226,11 @@ async function broadcast(subject: Subject, choose: Choose, values: Record<string
   };
   const compose = (event: NotificationEvent): Message => {
     const label = EVENT_INFO[event].button;
+    const message = renderTemplate(event, settings.templates[event] ?? DEFAULT_TEMPLATES[event], all);
+    // Added here so that custom wording can't lose it
+    if (updated) message.lines.unshift("UPDATED: this replaces the earlier message.");
     return {
-      ...renderTemplate(event, settings.templates[event] ?? DEFAULT_TEMPLATES[event], all),
+      ...message,
       link: base && label ? { label, url: `${base}/c/${company.slug}/review` } : undefined,
     };
   };
@@ -306,24 +310,75 @@ export async function notifyCloseSubmitted(reconciliationId: number): Promise<vo
     },
   );
 
-  // A heads-up (for a bookkeeper, say) that the deposit holds money the shop system doesn't know about.
+  // Vendor checks are normally reported once the deposit is approved, so the amounts are final.
+  // A store that doesn't require a manager's count has no approval to wait for.
+  const store = rec.storeId ? await storage.getStore(rec.storeId) : undefined;
+  if (store && !store.requireManagerApproval) await sendVendorChecks(rec);
+}
+
+/** "SHORT $10.00" against TM, or nothing when it matches. */
+function againstTm(rec: ReconciliationWithVendorChecks) {
+  const off = versusTm(rec);
+  return Math.abs(off) < 0.005 ? "" : `Short or over vs TM: ${off < 0 ? "SHORT" : "OVER"} ${money(off)}`;
+}
+
+/** A heads-up (for a bookkeeper, say) that the deposit holds money the shop system doesn't know about. */
+async function sendVendorChecks(rec: ReconciliationWithVendorChecks, updated = false) {
   if (!rec.vendorChecks.length) return;
   const list = rec.vendorChecks
     .slice(0, 10)
-    .map((v) => `${clean(v.name)} #${clean(v.checkNumber)}, ${money(parseFloat(String(v.amount)))}`);
+    .map((v) => `${clean(v.name)} #${clean(v.checkNumber)}: ${money(parseFloat(String(v.amount)))}`);
   if (rec.vendorChecks.length > 10) list.push(`…and ${rec.vendorChecks.length - 10} more.`);
-  await broadcast(aboutDeposit(rec), only("vendor_check"), {
-    employee: employeeOf(rec),
-    vendor_list: list.join("\n"),
-    vendor_total: money(rec.vendorCheckTotal),
-  });
+  const cashOut = parseFloat(String(rec.cashOut)) || 0;
+  await broadcast(
+    aboutDeposit(rec),
+    only("vendor_check"),
+    {
+      employee: employeeOf(rec),
+      tm_cash: money(parseFloat(String(rec.cashSales))),
+      tm_checks: money(parseFloat(String(rec.checkSales))),
+      cash_out_line: cashOut ? `Cash paid out: -${money(cashOut)}` : "",
+      tm_subtotal: money(tmSales(rec)),
+      vendor_list: list.join("\n"),
+      vendor_total: money(rec.vendorCheckTotal),
+      difference_line: againstTm(rec),
+      total_deposit: money(finalDeposit(rec)),
+    },
+    updated,
+  );
 }
 
-/** A manager's morning count matched. */
-export async function notifyVerified(reconciliationId: number, verifiedBy: string): Promise<void> {
+/**
+ * A deposit was signed off: by a count that matched, by approval, or by a later correction.
+ * previousTotal is what was reported before this, for stores that heard about vendor checks at close.
+ */
+export async function notifyApproved(
+  reconciliationId: number,
+  { correction = false, previousTotal }: { correction?: boolean; previousTotal?: number } = {},
+): Promise<void> {
   const rec = await loadDeposit(reconciliationId);
   if (!rec) return;
-  await broadcast(aboutDeposit(rec), only("verified"), { employee: employeeOf(rec), verifier: clean(verifiedBy) });
+  const reason = reasonLabel(rec.approvalReason);
+  await broadcast(
+    aboutDeposit(rec),
+    only("verified"),
+    {
+      employee: employeeOf(rec),
+      verifier: clean(rec.approvedByName ?? rec.verifiedByName ?? "A manager"),
+      approved_amount: money(finalDeposit(rec)),
+      difference_line: againstTm(rec),
+      reason_line: reason ? `Reason: ${reason}${rec.approvalNote ? ` (${clean(rec.approvalNote, 300)})` : ""}` : "",
+    },
+    correction,
+  );
+
+  const store = rec.storeId ? await storage.getStore(rec.storeId) : undefined;
+  if (store && !store.requireManagerApproval) {
+    // Already sent at close; only send again if the amount has changed
+    if (correction || (previousTotal !== undefined && previousTotal !== finalDeposit(rec))) await sendVendorChecks(rec, true);
+    return;
+  }
+  await sendVendorChecks(rec, correction);
 }
 
 /** A manager counted the deposit bag twice and it still didn't match. */
@@ -337,7 +392,7 @@ export async function notifyDepositOff(reconciliationId: number, expected: numbe
     expected: money(expected),
     counted: money(counted),
     difference: `${difference < 0 ? "short" : "over"} ${money(difference)}`,
-    note: clean(note),
+    note: clean(note, 300),
   });
 }
 

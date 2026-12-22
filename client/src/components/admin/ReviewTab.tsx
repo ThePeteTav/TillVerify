@@ -11,15 +11,16 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { CheckCircle2, ClipboardCheck, Truck } from "lucide-react";
 import NumericField from "@/components/NumericField";
+import ApprovalForm from "./ApprovalForm";
 import { type ReconciliationRow, cleanError, money, withCompany } from "./shared";
+import { closerTotal } from "@shared/deposit";
 
-type Stage = "first" | "recount" | "note" | "done";
+type Stage = "first" | "recount" | "note" | "approve" | "done";
 
 interface VerifyResult {
-  result: "verified" | "recount_needed" | "confirmed_off";
-  expected?: number;
-  difference?: number;
-  firstCountWasOff?: boolean;
+  result: "verified" | "recount_needed" | "approval_needed" | "approved";
+  bagMatched?: boolean;
+  record?: ReconciliationRow;
 }
 
 export function reviewKey(companyId: number | null) {
@@ -37,10 +38,19 @@ export default function ReviewTab({ companyId }: { companyId: number | null }) {
   const [count2, setCount2] = useState(0);
   const [note, setNote] = useState("");
   const [result, setResult] = useState<VerifyResult | null>(null);
+  // Once counted, the full figures are shown so the deposit can be approved
+  const [approval, setApproval] = useState<{ record: ReconciliationRow; bag: number; bagMatched: boolean } | null>(null);
 
   const open = (r: ReconciliationRow) => {
     setTarget(r);
-    setStage("first");
+    if (r.verificationStatus === "awaiting_approval") {
+      const bag = Number(r.verifyCount2 ?? r.verifyCount1) || 0;
+      setApproval({ record: r, bag, bagMatched: Math.abs(bag - closerTotal(r)) < 0.005 });
+      setStage("approve");
+    } else {
+      setApproval(null);
+      setStage("first");
+    }
     setCount1(0);
     setCount2(0);
     setNote("");
@@ -66,6 +76,11 @@ export default function ReviewTab({ companyId }: { companyId: number | null }) {
     onSuccess: (r) => {
       if (r.result === "recount_needed") {
         setStage("recount");
+        return;
+      }
+      if (r.result === "approval_needed" && r.record) {
+        setApproval({ record: r.record, bag: stage === "first" ? count1 : count2, bagMatched: !!r.bagMatched });
+        setStage("approve");
         return;
       }
       setResult(r);
@@ -111,6 +126,9 @@ export default function ReviewTab({ companyId }: { companyId: number | null }) {
                 </div>
                 <div className="text-sm text-muted-foreground">Submitted by {r.userName}</div>
                 <div className="flex flex-wrap gap-2 pt-1">
+                  {r.verificationStatus === "awaiting_approval" && (
+                    <Badge className="bg-amber-500 hover:bg-amber-500">Counted, needs approval</Badge>
+                  )}
                   {r.needsReview && diff !== 0 && <Badge variant="destructive">Store count off vs POS: {money(diff)}</Badge>}
                   {r.checkMismatchOverride && <Badge variant="destructive">Check amount overridden</Badge>}
                   {r.vendorChecks.length > 0 && (
@@ -128,23 +146,40 @@ export default function ReviewTab({ companyId }: { companyId: number | null }) {
                   </ul>
                 )}
               </div>
-              <Button onClick={() => open(r)} data-testid={`button-verify-${r.id}`}>Verify deposit</Button>
+              <Button onClick={() => open(r)} data-testid={`button-verify-${r.id}`}>
+                {r.verificationStatus === "awaiting_approval" ? "Review and approve" : "Verify deposit"}
+              </Button>
             </div>
           );
         })}
       </CardContent>
 
       <Dialog open={!!target} onOpenChange={(o) => { if (!o) close(); }}>
-        <DialogContent>
+        <DialogContent className="max-h-[90vh] overflow-y-auto">
           <DialogHeader>
-            <DialogTitle>Verify deposit &mdash; {target?.storeName}</DialogTitle>
+            <DialogTitle>{stage === "approve" || result?.result === "approved" ? "Approve" : "Verify"} deposit &mdash; {target?.storeName}</DialogTitle>
             <DialogDescription>
               {stage === "first" && "Count everything in the deposit bag (cash, checks, and vendor checks) and enter the total."}
               {stage === "recount" && "That doesn't match what was submitted. Please count the bag again and enter the new total."}
               {stage === "note" && "It still doesn't match. Add a short note about what you found."}
+              {stage === "approve" &&
+                (approval?.bagMatched
+                  ? "The bag matches what was submitted, but that doesn't match TM."
+                  : "The bag doesn't match what was submitted.")}
             </DialogDescription>
           </DialogHeader>
 
+          {stage === "approve" && approval ? (
+            <ApprovalForm
+              record={approval.record}
+              bagCount={approval.bag}
+              onCancel={close}
+              onApproved={() => {
+                setResult({ result: "approved" });
+                setStage("done");
+              }}
+            />
+          ) : (
           <form
             className="space-y-4"
             onSubmit={(e) => {
@@ -172,17 +207,10 @@ export default function ReviewTab({ companyId }: { companyId: number | null }) {
           )}
           {stage === "done" && result && (
             <div className="space-y-2" data-testid="verify-result">
-              {result.result === "verified" ? (
-                <div className="flex items-center gap-2 text-green-700 font-medium">
-                  <CheckCircle2 className="h-5 w-5" />
-                  Verified. The bag matches what was submitted.
-                </div>
-              ) : (
-                <div className="space-y-1">
-                  <p className="font-medium text-destructive">Recorded as off.</p>
-                  <p className="text-sm">Expected {money(result.expected)} &middot; off by {money(result.difference)}.</p>
-                </div>
-              )}
+              <div className="flex items-center gap-2 text-green-700 font-medium">
+                <CheckCircle2 className="h-5 w-5" />
+                {result.result === "approved" ? "Approved." : "Verified. The bag matches what was submitted."}
+              </div>
             </div>
           )}
 
@@ -203,6 +231,7 @@ export default function ReviewTab({ companyId }: { companyId: number | null }) {
             )}
           </DialogFooter>
           </form>
+          )}
         </DialogContent>
       </Dialog>
     </Card>

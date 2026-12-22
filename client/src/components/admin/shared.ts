@@ -1,3 +1,4 @@
+import type { DepositChange } from "@shared/schema";
 import type { Role } from "@/hooks/useAuth";
 
 export interface Company {
@@ -58,7 +59,7 @@ export interface ReconciliationRow {
   difference: string | null;
   needsReview: boolean;
   checkMismatchOverride: boolean;
-  verificationStatus: "pending" | "verified" | "confirmed_off" | "not_required";
+  verificationStatus: "pending" | "verified" | "awaiting_approval" | "approved" | "confirmed_off" | "not_required";
   verifiedByName: string | null;
   verifiedAt: string | null;
   vendorChecks: VendorCheckRow[];
@@ -90,6 +91,12 @@ export interface ReconciliationRow {
   verifyCount1: string | null;
   verifyCount2: string | null;
   verificationNote: string | null;
+  approvedAt: string | null;
+  approvedByName: string | null;
+  approvedAmount: string | null;
+  approvalReason: string | null;
+  approvalNote: string | null;
+  changeLog: DepositChange[];
   /** Set for managers until the deposit is verified; the money fields are then left out. */
   locked?: boolean;
 }

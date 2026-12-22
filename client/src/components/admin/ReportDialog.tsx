@@ -1,8 +1,12 @@
+import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Download } from "lucide-react";
 import { type ReconciliationRow, money } from "./shared";
+import ApprovalForm from "./ApprovalForm";
+import { useAuth } from "@/hooks/useAuth";
+import { finalDeposit, reasonLabel, versusTm } from "@shared/deposit";
 
 const DENOMINATIONS = [
   { key: "hundreds", label: "$100", value: 100 },
@@ -47,7 +51,17 @@ export default function ReportDialog({
   onClose: () => void;
   onDownload: (id: number) => void;
 }) {
+  const { user } = useAuth();
+  const [correcting, setCorrecting] = useState(false);
   if (!report) return null;
+  // Only a Company Admin or the platform owner can change a deposit after it's signed off
+  const canCorrect =
+    (user?.role === "admin" || user?.role === "company_admin") && !["pending", "not_required"].includes(report.verificationStatus);
+  const approved = report.approvedAmount !== null;
+  const close = () => {
+    setCorrecting(false);
+    onClose();
+  };
 
   const n = (v: string | number | null | undefined) => Number(v) || 0;
   const checks = ([1, 2, 3] as const)
@@ -64,7 +78,7 @@ export default function ReportDialog({
   const difference = n(report.difference);
 
   return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
+    <Dialog open onOpenChange={(open) => !open && close()}>
       <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto" data-testid="dialog-report">
         <DialogHeader>
           <DialogTitle>{report.storeName ?? "Store"} — Cash Reconciliation</DialogTitle>
@@ -74,6 +88,16 @@ export default function ReportDialog({
           </DialogDescription>
         </DialogHeader>
 
+        {correcting ? (
+          <ApprovalForm
+            record={report}
+            bagCount={finalDeposit(report)}
+            correction={report.verificationStatus !== "awaiting_approval"}
+            onCancel={() => setCorrecting(false)}
+            onApproved={close}
+          />
+        ) : (
+        <>
         <div className="space-y-4 text-sm">
           <Section title="Sales entered">
             <Line label="Cash sales" value={money(report.cashSales)} />
@@ -121,14 +145,45 @@ export default function ReportDialog({
             ) : (
               <>
                 <p>
-                  {report.verificationStatus === "verified" ? "Verified" : "Confirmed off"} by {report.verifiedByName ?? "—"} · {when(report.verifiedAt)}
+                  {report.verificationStatus === "confirmed_off" ? "Confirmed off" : "Counted"} by {report.verifiedByName ?? "—"} · {when(report.verifiedAt)}
                 </p>
+                {report.verificationStatus === "awaiting_approval" && <p className="text-destructive">Waiting for approval.</p>}
                 {report.verifyCount1 !== null && <Line label="First count" value={money(report.verifyCount1)} />}
                 {report.verifyCount2 !== null && <Line label="Second count" value={money(report.verifyCount2)} />}
                 {report.verificationNote && <p>Note: {report.verificationNote}</p>}
               </>
             )}
           </Section>
+
+          {approved && (
+            <Section title="Approved">
+              <Line label="Approved deposit" value={money(report.approvedAmount)} strong />
+              <Line label="Short or over vs TM" value={money(versusTm(report))} />
+              {report.approvedByName && (
+                <p>
+                  Approved by {report.approvedByName} · {when(report.approvedAt)}
+                </p>
+              )}
+              {report.approvalReason && (
+                <p>
+                  Reason: {reasonLabel(report.approvalReason)}
+                  {report.approvalNote ? ` — ${report.approvalNote}` : ""}
+                </p>
+              )}
+              {/* History: only entries that add something to the lines above */}
+              {(report.changeLog ?? []).filter((e) => e.kind === "correction" || e.changes.length > 0).map((entry, i) => (
+                <div key={i} className="border-t pt-1 text-muted-foreground">
+                  <p>
+                    {entry.kind === "correction" ? "Corrected" : "Approved"} by {entry.byName} · {when(entry.at)} · {reasonLabel(entry.reason)}
+                    {entry.note ? ` — ${entry.note}` : ""}
+                  </p>
+                  {entry.changes.map((c, j) => (
+                    <Line key={j} label={c.field} value={`${money(c.from)} → ${money(c.to)}`} />
+                  ))}
+                </div>
+              ))}
+            </Section>
+          )}
 
           {report.notes && (
             <Section title="Employee notes">
@@ -138,12 +193,19 @@ export default function ReportDialog({
         </div>
 
         <DialogFooter>
+          {canCorrect && (
+            <Button variant="outline" onClick={() => setCorrecting(true)} data-testid="button-correct">
+              {report.verificationStatus === "awaiting_approval" ? "Review and approve" : "Reopen and correct"}
+            </Button>
+          )}
           <Button variant="outline" onClick={() => onDownload(report.id)}>
             <Download className="h-4 w-4 mr-2" />
             Download PDF
           </Button>
-          <Button onClick={onClose}>Close</Button>
+          <Button onClick={close}>Close</Button>
         </DialogFooter>
+        </>
+        )}
       </DialogContent>
     </Dialog>
   );
