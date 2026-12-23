@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Link } from "wouter";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
@@ -27,7 +28,7 @@ export default function Landing() {
     },
     {
       icon: TrendingUp,
-      title: "POS Integration",
+      title: "POS Comparison",
       description: "Compare cash drawer totals with point-of-sale system data"
     }
   ];
@@ -68,11 +69,11 @@ export default function Landing() {
             Ensure accuracy, maintain accountability, and generate comprehensive reports.
           </p>
           <div className="flex flex-col sm:flex-row gap-4 justify-center pt-4">
-            <Button onClick={handleLogin} size="lg" className="text-lg px-8" data-testid="button-get-started">
-              Get Started
+            <Button asChild size="lg" className="text-lg px-8" data-testid="button-get-started">
+              <Link href="/contact">Get Started</Link>
             </Button>
-            <Button variant="outline" size="lg" className="text-lg px-8">
-              Learn More
+            <Button asChild variant="outline" size="lg" className="text-lg px-8" data-testid="button-learn-more">
+              <Link href="/contact">Learn More</Link>
             </Button>
           </div>
         </div>
@@ -127,8 +128,8 @@ export default function Landing() {
                   Reduce reconciliation time from 30+ minutes to under 5 minutes with 
                   our streamlined process and automated calculations.
                 </p>
-                <Button onClick={handleLogin} className="w-full" size="lg">
-                  Start Saving Time
+                <Button asChild className="w-full" size="lg" data-testid="button-start-saving">
+                  <Link href="/contact">Start Saving Time</Link>
                 </Button>
               </div>
             </Card>
@@ -139,7 +140,7 @@ export default function Landing() {
       {/* Footer */}
       <footer className="border-t py-8">
         <div className="container mx-auto px-4 text-center text-muted-foreground">
-          <p>&copy; 2024 Cash Reconciliation System. Professional financial accuracy you can trust.</p>
+          <p>&copy; {new Date().getFullYear()} TillVerify. Professional financial accuracy you can trust.</p>
         </div>
       </footer>
 

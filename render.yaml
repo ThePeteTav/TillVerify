@@ -21,6 +21,9 @@ services:
       - key: SESSION_SECRET
         generateValue: true
       # First-run admin login. Only used if no employees exist yet.
+      # Power Automate flow that e-mails what visitors send from the inquiry form.
+      - key: INQUIRY_WEBHOOK_URL
+        sync: false
       - key: ADMIN_NAME
         sync: false
       - key: ADMIN_PIN

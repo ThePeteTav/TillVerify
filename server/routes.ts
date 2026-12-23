@@ -24,6 +24,7 @@ import {
 import { credentialProblem, isCompanyLevel, isOwnerLevel, manageableRoles, seesWholeCompany } from "@shared/roles";
 import { setupAuth, isAuthenticated, requireRole, publicCompany } from "./auth";
 import { generateReconciliationPDF, generateStoreWorkbook } from "./reportGenerator";
+import { registerInquiryRoute } from "./inquiries";
 import { submitToGoogleSheets } from "./googleSheets";
 import {
   webhookProblem, slackTokenProblem, sealWebhook, sealDmLink, sealSlackToken, sendTest, sendTestDirect,
@@ -133,6 +134,7 @@ const companyUpdateSchema = z.object({
 
 export async function registerRoutes(app: Express): Promise<Server> {
   setupAuth(app);
+  registerInquiryRoute(app);
 
   // --- Public: what a company's login page needs for branding ---
 

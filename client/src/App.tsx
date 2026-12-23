@@ -11,6 +11,7 @@ import { applyBrand } from "@/lib/brand";
 import { setPageTitle } from "@/lib/pageTitle";
 import { companyFromHost } from "@shared/domain";
 import Landing from "@/pages/Landing";
+import Inquiry from "@/pages/Inquiry";
 import CompanyLogin from "@/pages/CompanyLogin";
 import Dashboard from "@/pages/Dashboard";
 import NotFound from "@/pages/not-found";
@@ -108,6 +109,7 @@ function Router() {
       <Switch>
         <Route path="/">{hostSlug ? <CompanyLogin slug={hostSlug} /> : <Landing />}</Route>
         {hostSlug && <Route path="/review">{() => <CompanyLogin slug={hostSlug} />}</Route>}
+        {!hostSlug && <Route path="/contact" component={Inquiry} />}
         <Route path="/c/:slug">{(params) => <CompanyLogin slug={params.slug} />}</Route>
         <Route path="/c/:slug/review">{(params) => <CompanyLogin slug={params.slug} />}</Route>
         <Route component={NotFound} />
@@ -124,6 +126,7 @@ function Router() {
       <Route path="/">{isOwner ? <Redirect to="/admin" /> : <Dashboard />}</Route>
       <Route path="/admin" component={AdminRoute} />
       {hostSlug && <Route path="/review">{() => <ReviewLink slug={hostSlug} />}</Route>}
+      {!hostSlug && <Route path="/contact" component={Inquiry} />}
       <Route path="/c/:slug/review">{(params) => <ReviewLink slug={params.slug} />}</Route>
       {/* Someone already signed in to this company goes straight home. The owner (or anyone
           signed in elsewhere) still sees the company's login page, so "Open login page" works. */}
