@@ -46,8 +46,9 @@ export default function Landing() {
       <header className="border-b bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/60">
         <div className="container mx-auto px-4 py-4 flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <Calculator className="h-8 w-8 text-primary" />
-            <h1 className="text-2xl font-bold">Cash Reconciliation</h1>
+            <h1>
+              <img src="/tillverify-logo.png" alt="TillVerify" className="h-9 sm:h-10 w-auto dark:bg-white dark:rounded dark:p-1" />
+            </h1>
           </div>
           <Button onClick={handleLogin} size="lg" data-testid="button-login">
             Employee Login
@@ -112,7 +113,7 @@ export default function Landing() {
               <div className="space-y-4">
                 {benefits.map((benefit, index) => (
                   <div key={index} className="flex items-center gap-3">
-                    <CheckCircle className="h-5 w-5 text-chart-2 flex-shrink-0" />
+                    <CheckCircle className="h-5 w-5 text-primary flex-shrink-0" />
                     <span className="text-lg">{benefit}</span>
                   </div>
                 ))}

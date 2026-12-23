@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { getQueryFn } from "@/lib/queryClient";
 import { applyBrand } from "@/lib/brand";
+import { setPageTitle } from "@/lib/pageTitle";
 import { Calculator } from "lucide-react";
 import PinLogin from "@/components/PinLogin";
 import NotFound from "@/pages/not-found";
@@ -21,7 +22,9 @@ export default function CompanyLogin({ slug, signedInAs }: { slug: string; signe
   }, [company?.primaryColor]);
 
   useEffect(() => {
-    if (company) document.title = `${company.name} - Cash Reconciliation`;
+    if (!company) return;
+    setPageTitle(company.name);
+    return () => setPageTitle();
   }, [company]);
 
   if (isLoading) return <div className="min-h-screen flex items-center justify-center text-muted-foreground">Loading...</div>;

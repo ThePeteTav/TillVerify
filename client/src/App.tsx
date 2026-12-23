@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { LogOut } from "lucide-react";
 import { useAuth, useLogout } from "@/hooks/useAuth";
 import { applyBrand } from "@/lib/brand";
+import { setPageTitle } from "@/lib/pageTitle";
 import { companyFromHost } from "@shared/domain";
 import Landing from "@/pages/Landing";
 import CompanyLogin from "@/pages/CompanyLogin";
@@ -87,6 +88,11 @@ function Router() {
   useEffect(() => {
     applyBrand(user?.company?.primaryColor);
   }, [user?.company?.primaryColor]);
+
+  // The company's name in the browser tab once someone is signed in to it.
+  useEffect(() => {
+    if (user?.company) setPageTitle(user.company.name);
+  }, [user?.company?.name]);
 
   if (isLoading) {
     return <div className="min-h-screen flex items-center justify-center text-muted-foreground">Loading...</div>;
