@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiRequest, getQueryFn } from "@/lib/queryClient";
 import type { Role } from "@shared/roles";
+import { companyFromHost, companyUrl } from "@shared/domain";
 
 export type { Role };
 
@@ -56,6 +57,8 @@ export function useLogout() {
     queryClient.removeQueries({ predicate: (q) => q.queryKey[0] !== "/api/auth/user" });
     // Back to the company's own login page, so they can sign in again right away.
     // A full page load also guarantees nothing from the old session is left on screen.
-    window.location.assign(slug ? `/c/${slug}` : "/");
+    // On a company's own address that is simply the front page.
+    const onCompanyAddress = !!companyFromHost(window.location.hostname);
+    window.location.assign(!onCompanyAddress && slug ? companyUrl(window.location.origin, slug) : "/");
   };
 }

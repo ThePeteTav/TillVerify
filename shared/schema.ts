@@ -9,6 +9,7 @@ import {
   NOTIFICATION_EVENTS, TITLE_MAX, BODY_MAX, unknownFields, type MessageTemplates,
 } from "./notificationTemplates";
 import { PASSWORD_MAX_LENGTH, credentialProblem } from "./roles";
+import { RESERVED_SLUGS } from "./domain";
 
 export { credentialProblem } from "./roles";
 export { NOTIFICATION_EVENTS, type NotificationEvent } from "./notificationTemplates";
@@ -297,7 +298,10 @@ const hexColor = z.string().regex(/^#[0-9a-fA-F]{6}$/, "Color must look like #1e
 
 export const companySchema = z.object({
   name: z.string().min(1),
-  slug: z.string().regex(/^[a-z0-9]+(-[a-z0-9]+)*$/, "Link name can only use lowercase letters, numbers and dashes"),
+  // The link name is also the company's web address: <link name>.tillverify.com.
+  slug: z.string().max(63, "Link name is too long")
+    .regex(/^[a-z0-9]+(-[a-z0-9]+)*$/, "Link name can only use lowercase letters, numbers and dashes")
+    .refine((name) => !RESERVED_SLUGS.includes(name), "That link name is reserved. Pick another one."),
 });
 
 // A new company can be given its Owner in the same step.

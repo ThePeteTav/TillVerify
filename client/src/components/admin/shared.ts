@@ -1,5 +1,6 @@
 import type { DepositChange, VoidEntry } from "@shared/schema";
 import type { Role } from "@/hooks/useAuth";
+import { companyUrl } from "@shared/domain";
 
 export interface Company {
   id: number;
@@ -159,4 +160,4 @@ export function withCompany(url: string, companyId: number | null | undefined) {
   return `${url}${url.includes("?") ? "&" : "?"}companyId=${companyId}`;
 }
 
-export const loginLink = (slug: string) => `${window.location.origin}/c/${slug}`;
+export const loginLink = (slug: string) => companyUrl(window.location.origin, slug);

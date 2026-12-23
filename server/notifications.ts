@@ -10,6 +10,7 @@ import type {
 } from "@shared/schema";
 import { DEFAULT_TEMPLATES, EVENT_INFO, renderTemplate, type NotificationEvent } from "@shared/notificationTemplates";
 import { finalDeposit, reasonLabel, tmSales, versusTm } from "@shared/deposit";
+import { companyUrl } from "@shared/domain";
 
 type Service = "teams" | "slack";
 const SERVICE_NAME: Record<Service, string> = { teams: "Teams", slack: "Slack" };
@@ -183,7 +184,7 @@ async function testMessage(companyId: number): Promise<Message> {
   return {
     title: `Test from TillVerify: ${clean(company?.name ?? "")}`,
     lines: ["If you can read this, notifications are set up correctly."],
-    link: base && company ? { label: "Open TillVerify", url: `${base}/c/${company.slug}` } : undefined,
+    link: base && company ? { label: "Open TillVerify", url: companyUrl(base, company.slug) } : undefined,
   };
 }
 
@@ -231,7 +232,7 @@ async function broadcast(subject: Subject, choose: Choose, values: Record<string
     if (updated) message.lines.unshift("UPDATED: this replaces the earlier message.");
     return {
       ...message,
-      link: base && label ? { label, url: `${base}/c/${company.slug}/review` } : undefined,
+      link: base && label ? { label, url: companyUrl(base, company.slug, "review") } : undefined,
     };
   };
 
@@ -428,7 +429,7 @@ export async function notifyVoid(reconciliationId: number): Promise<void> {
           ? `Voided by ${clean(last.byName)}.`
           : `Requested by ${clean(asked?.byName ?? "someone")}, approved by ${clean(last.byName)}.`,
     ],
-    link: base ? { label: "Open TillVerify", url: `${base}/c/${company.slug}/review` } : undefined,
+    link: base ? { label: "Open TillVerify", url: companyUrl(base, company.slug, "review") } : undefined,
   };
 
   const people = new Map<string, string>(); // lower case -> as typed, so nobody is told twice

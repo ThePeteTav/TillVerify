@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { LogOut } from "lucide-react";
 import { useAuth, useLogout } from "@/hooks/useAuth";
 import { applyBrand } from "@/lib/brand";
+import { companyFromHost } from "@shared/domain";
 import Landing from "@/pages/Landing";
 import CompanyLogin from "@/pages/CompanyLogin";
 import Dashboard from "@/pages/Dashboard";
@@ -91,12 +92,16 @@ function Router() {
     return <div className="min-h-screen flex items-center justify-center text-muted-foreground">Loading...</div>;
   }
 
-  // Company login pages live at /c/<link name>, signed in or not.
+  // On <link name>.tillverify.com the company comes from the address itself.
+  const hostSlug = companyFromHost(window.location.hostname);
+
+  // Company login pages also live at /c/<link name>, signed in or not.
   // Signed out: the login page. Signed in: straight to their own home.
   if (!isAuthenticated) {
     return (
       <Switch>
-        <Route path="/" component={Landing} />
+        <Route path="/">{hostSlug ? <CompanyLogin slug={hostSlug} /> : <Landing />}</Route>
+        {hostSlug && <Route path="/review">{() => <CompanyLogin slug={hostSlug} />}</Route>}
         <Route path="/c/:slug">{(params) => <CompanyLogin slug={params.slug} />}</Route>
         <Route path="/c/:slug/review">{(params) => <CompanyLogin slug={params.slug} />}</Route>
         <Route component={NotFound} />
@@ -112,6 +117,7 @@ function Router() {
       {/* The platform owner works in the admin area; there's no register for them to count. */}
       <Route path="/">{isOwner ? <Redirect to="/admin" /> : <Dashboard />}</Route>
       <Route path="/admin" component={AdminRoute} />
+      {hostSlug && <Route path="/review">{() => <ReviewLink slug={hostSlug} />}</Route>}
       <Route path="/c/:slug/review">{(params) => <ReviewLink slug={params.slug} />}</Route>
       {/* Someone already signed in to this company goes straight home. The owner (or anyone
           signed in elsewhere) still sees the company's login page, so "Open login page" works. */}
