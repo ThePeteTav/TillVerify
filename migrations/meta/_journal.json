@@ -99,6 +99,13 @@
       "when": 1798077075004,
       "tag": "0013_closed_days",
       "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1798113398188,
+      "tag": "0014_pause_and_setup",
+      "breakpoints": true
     }
   ]
 }

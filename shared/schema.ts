@@ -34,6 +34,9 @@ export const companies = pgTable("store_groups", {
   slug: varchar("slug").notNull().unique(),
   logo: text("logo"),
   primaryColor: varchar("primary_color").notNull().default('#1e5fb4'),
+  // Set by the platform owner to suspend service. Nothing is deleted.
+  pausedAt: timestamp("paused_at"),
+  setupDone: jsonb("setup_done").$type<string[]>().notNull().default(sql`'[]'::jsonb`), // setup guide steps finished
   createdAt: timestamp("created_at").defaultNow(),
 });
 
@@ -47,6 +50,7 @@ export const stores = pgTable("stores", {
   googleSheetId: text("google_sheet_id"),
   openDays: jsonb("open_days").$type<number[]>().notNull().default(sql`'[1,2,3,4,5]'::jsonb`), // 0 = Sunday
   safeSettings: jsonb("safe_settings").$type<SafeSettings>(), // null = the standard change fund
+  pausedAt: timestamp("paused_at"), // suspended by the platform owner; its history is kept
   createdAt: timestamp("created_at").defaultNow(),
 }, (t) => [unique("stores_company_name_unique").on(t.companyId, t.name)]);
 
@@ -126,13 +130,13 @@ export const employeeCompanies = pgTable("employee_companies", {
 }, (t) => [primaryKey({ columns: [t.employeeId, t.companyId] })]);
 
 // Who a company's notifications go to, besides each store's own managers: a Teams chat/channel or
-// Slack channel (a webhook link) or one person (their email, for a Teams direct message).
+// Slack channel or Google Chat space (a webhook link) or one person (their email, for a Teams direct message).
 // Webhook links are secrets (anyone holding one can post there), so they are stored encrypted.
 export const notificationDestinations = pgTable("notification_destinations", {
   id: serial("id").primaryKey(),
   companyId: integer("company_id").notNull(),
   name: varchar("name").notNull(),
-  kind: text("kind").notNull(), // 'teams' | 'slack' | 'person'
+  kind: text("kind").notNull(), // 'teams' | 'slack' | 'gchat' | 'person'
   webhook: text("webhook"), // encrypted; channels only
   webhookHint: varchar("webhook_hint"), // shown on screen instead of the link
   email: varchar("email"), // people only
@@ -392,7 +396,7 @@ const messageTemplates = z
 export const notificationSchema = z.object({
   companyId: z.number().int().optional(), // platform owner must say which company
   name: z.string().trim().min(1, "Give it a name").max(60),
-  kind: z.enum(['teams', 'slack', 'person']),
+  kind: z.enum(['teams', 'slack', 'gchat', 'person']),
   webhookUrl: z.string().trim().max(2000).optional(), // channels: required when adding; blank keeps the current one
   email: workEmail.optional(), // people
   events: z.array(z.enum(NOTIFICATION_EVENTS)).optional(), // left out keeps the current ticks

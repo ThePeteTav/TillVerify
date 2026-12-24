@@ -11,7 +11,9 @@ import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { ArrowLeft, Building2, Plus, Trash2 } from "lucide-react";
+import { ArrowLeft, Building2, ListChecks, Pause, Play, Plus, Trash2 } from "lucide-react";
+import { SETUP_STEPS } from "@shared/setup";
+import SetupGuide, { setupKey, type SetupProgress } from "./admin/SetupGuide";
 import { credentialProblem, isCompanyLevel } from "@shared/roles";
 import EmployeesTab from "./admin/EmployeesTab";
 import StoresTab from "./admin/StoresTab";
@@ -67,6 +69,22 @@ function CompanyPicker({ onPick }: { onPick: (c: Company) => void }) {
     onError: (error: Error) => toast({ title: "Couldn't delete", description: cleanError(error), variant: "destructive" }),
   });
 
+  const pauseMutation = useMutation({
+    mutationFn: async (c: Company) => apiRequest("PUT", `/api/companies/${c.id}/paused`, { paused: !c.paused }),
+    onSuccess: (_res, c) => {
+      queryClient.invalidateQueries({ queryKey: ["/api/companies"] });
+      toast({ title: c.paused ? `${c.name} is running again` : `${c.name} is paused` });
+    },
+    onError: (error: Error) => toast({ title: "Couldn't change it", description: cleanError(error), variant: "destructive" }),
+  });
+
+  const togglePause = (c: Company) => {
+    const question = c.paused
+      ? `Resume ${c.name}? Everyone there can sign in again right away.`
+      : `Pause ${c.name}? Nobody there can sign in or use TillVerify, and their messages stop, until you resume it. Nothing is deleted.`;
+    if (confirm(question)) pauseMutation.mutate(c);
+  };
+
   const slugify = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
 
   return (
@@ -85,7 +103,7 @@ function CompanyPicker({ onPick }: { onPick: (c: Company) => void }) {
         )}
         {companies.map((c) => (
           <div key={c.id} className="border rounded-md p-4 space-y-3" data-testid={`company-${c.slug}`}>
-            <div className="flex items-center justify-between gap-4">
+            <div className="flex flex-wrap items-center justify-between gap-4">
               <button className="flex items-center gap-3 text-left flex-1" onClick={() => onPick(c)} data-testid={`button-open-company-${c.slug}`}>
                 {c.logo ? (
                   <img src={c.logo} alt="" className="h-10 w-10 object-contain" />
@@ -93,8 +111,14 @@ function CompanyPicker({ onPick }: { onPick: (c: Company) => void }) {
                   <Building2 className="h-10 w-10 p-2 text-muted-foreground" />
                 )}
                 <div className="font-medium">{c.name}</div>
+                {c.paused && <Badge variant="destructive">Paused</Badge>}
               </button>
               <Button onClick={() => onPick(c)}>Manage</Button>
+              <Button variant="outline" disabled={pauseMutation.isPending} onClick={() => togglePause(c)}
+                data-testid={`button-pause-company-${c.slug}`}>
+                {c.paused ? <Play className="h-4 w-4 mr-2" /> : <Pause className="h-4 w-4 mr-2" />}
+                {c.paused ? "Resume" : "Pause"}
+              </Button>
               <Button
                 variant="ghost"
                 size="icon"
@@ -204,10 +228,12 @@ function CompanyWorkspace({ company, backToList, startTab }: { company: Company;
   const [tab, setTab] = useState<string>(startTab ?? (isOwner ? "employees" : "review"));
   const { data: safes = [] } = useQuery<SafeStore[]>({ queryKey: [safeKey(companyId)] });
   const safesDue = safes.filter((s) => s.due).length;
+  const [guide, setGuide] = useState(false);
+  const { data: setup } = useQuery<SetupProgress>({ queryKey: [setupKey(companyId)], enabled: canSeeCompanyTab });
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center gap-4">
+      <div className="flex flex-wrap items-center gap-4">
         {backToList && (
           <Button variant="outline" onClick={backToList} data-testid="button-back-to-companies">
             <ArrowLeft className="h-4 w-4 mr-2" />
@@ -218,11 +244,21 @@ function CompanyWorkspace({ company, backToList, startTab }: { company: Company;
           {company.logo && <img src={company.logo} alt="" className="h-10 max-w-[140px] object-contain" />}
           <h2 className="text-2xl font-bold" data-testid="text-company-name">{company.name}</h2>
         </div>
-        <div className="ml-auto">
+        <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
+          {canSeeCompanyTab && !guide && (
+            <Button size="sm" onClick={() => setGuide(true)} data-testid="button-setup-guide">
+              <ListChecks className="h-4 w-4 mr-2" />
+              Setup guide
+              {setup && setup.done.length < SETUP_STEPS.length && ` (${setup.done.length} of ${SETUP_STEPS.length})`}
+            </Button>
+          )}
           <LoginLinkButtons slug={company.slug} />
         </div>
       </div>
 
+      {guide ? (
+        <SetupGuide company={company} companyId={companyId} onClose={(toTab) => { setGuide(false); if (toTab) setTab(toTab); }} />
+      ) : (
       <Tabs value={tab} onValueChange={setTab}>
         {/* On a phone the tabs wrap onto more rows instead of running off the screen. */}
         <TabsList className="h-auto flex-wrap justify-start">
@@ -248,6 +284,7 @@ function CompanyWorkspace({ company, backToList, startTab }: { company: Company;
         {canSeeCompanyTab && <TabsContent value="notifications"><NotificationsTab companyId={companyId} /></TabsContent>}
         {canSeeCompanyTab && <TabsContent value="company"><CompanyTab company={company} /></TabsContent>}
       </Tabs>
+      )}
     </div>
   );
 }

@@ -70,6 +70,15 @@ export class DatabaseStorage {
     return row;
   }
 
+  async setCompanyPaused(id: number, paused: boolean): Promise<Company | undefined> {
+    const [row] = await db.update(companies).set({ pausedAt: paused ? new Date() : null }).where(eq(companies.id, id)).returning();
+    return row;
+  }
+
+  async setSetupDone(id: number, steps: string[]): Promise<void> {
+    await db.update(companies).set({ setupDone: steps }).where(eq(companies.id, id));
+  }
+
   async getCompanyBySlug(slug: string): Promise<Company | undefined> {
     const [row] = await db.select().from(companies).where(eq(companies.slug, slug));
     return row;
@@ -223,6 +232,11 @@ export class DatabaseStorage {
     return updated;
   }
 
+  async setStorePaused(id: number, paused: boolean): Promise<Store | undefined> {
+    const [updated] = await db.update(stores).set({ pausedAt: paused ? new Date() : null }).where(eq(stores.id, id)).returning();
+    return updated;
+  }
+
   async countEmployeesInStore(storeId: number): Promise<number> {
     const [row] = await db
       .select({ count: sql<number>`count(*)::int` })
@@ -275,7 +289,13 @@ export class DatabaseStorage {
   }
 
   /** Stores this person can reconcile for / see: all company stores for a company admin, assigned ones otherwise. */
-  async getStoresForEmployee(employee: Employee): Promise<Store[]> {
+  /** The stores a person can work in. Paused ones are left out unless asked for. */
+  async getStoresForEmployee(employee: Employee, includePaused = false): Promise<Store[]> {
+    const all = await this.assignedStores(employee);
+    return includePaused ? all : all.filter((s) => !s.pausedAt);
+  }
+
+  private async assignedStores(employee: Employee): Promise<Store[]> {
     if (employee.role === "admin" || !employee.companyId) return [];
     if (seesWholeCompany(employee.role)) return this.getStores({ companyId: employee.companyId });
     const ids = await this.getEmployeeStoreIds(employee.id);

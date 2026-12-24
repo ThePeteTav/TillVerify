@@ -83,6 +83,29 @@ function OwnerSetup() {
   );
 }
 
+// The company's service is suspended. Only the platform owner can switch it back on.
+function ServicePaused() {
+  const { user } = useAuth();
+  const logout = useLogout();
+  return (
+    <div className="min-h-screen bg-background flex items-center justify-center p-4">
+      <div className="w-full max-w-md border rounded-lg bg-card p-6 space-y-4 text-center" data-testid="service-paused">
+        <h1 className="text-xl font-bold">TillVerify is paused for {user?.company?.name}</h1>
+        <p className="text-sm text-muted-foreground">
+          Nothing has been deleted. Please ask your company's owner to contact TillVerify.
+        </p>
+        <div className="flex flex-wrap items-center justify-center gap-3">
+          <CompanySwitcher />
+          <Button variant="outline" onClick={logout} data-testid="button-logout">
+            <LogOut className="h-4 w-4 mr-2" />
+            Logout
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function Router() {
   const { user, isAuthenticated, isLoading } = useAuth();
 
@@ -126,6 +149,7 @@ function Router() {
     );
   }
 
+  if (user?.role !== "admin" && user?.company?.paused) return <ServicePaused />;
   if (user?.mustChangePin) return <ChooseCredential />;
   if (user?.role === "owner" && !user.twoFactorEnabled) return <OwnerSetup />;
 

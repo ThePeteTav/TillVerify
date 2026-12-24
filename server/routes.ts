@@ -26,6 +26,7 @@ import { setupAuth, isAuthenticated, requireRole, publicCompany } from "./auth";
 import { generateReconciliationPDF, generateStoreWorkbook } from "./reportGenerator";
 import { registerInquiryRoute } from "./inquiries";
 import { registerSafeRoutes } from "./safe";
+import { registerSetupRoutes } from "./setup";
 import { submitToGoogleSheets } from "./googleSheets";
 import {
   webhookProblem, slackTokenProblem, sealWebhook, sealDmLink, sealSlackToken, sendTest, sendTestDirect,
@@ -68,9 +69,23 @@ async function storeScope(employee: Employee): Promise<number[] | undefined> {
   return storage.getEmployeeStoreIds(employee.id);
 }
 
+// The stores whose records and safes can be used right now: the same as storeScope, minus paused ones.
+async function liveStoreScope(employee: Employee): Promise<number[] | undefined> {
+  const scope = await storeScope(employee);
+  if (employee.role === "admin") return scope;
+  const all = await storage.getStores({ companyId: employee.companyId ?? -1 });
+  if (!all.some((s) => s.pausedAt)) return scope;
+  return all.filter((s) => !s.pausedAt && (!scope || scope.includes(s.id))).map((s) => s.id);
+}
+
+async function isStorePaused(storeId: number | null): Promise<boolean> {
+  return !!storeId && !!(await storage.getStore(storeId))?.pausedAt;
+}
+
 async function canSeeReconciliation(employee: Employee, rec: ReconciliationWithVendorChecks): Promise<boolean> {
-  if (rec.userId === employee.id) return true;
   if (employee.role === "admin") return true;
+  if (await isStorePaused(rec.storeId)) return false;
+  if (rec.userId === employee.id) return true;
   if (seesWholeCompany(employee.role)) return rec.companyId === employee.companyId;
   if (employee.role === "manager") {
     const mine = await storage.getEmployeeStoreIds(employee.id);
@@ -138,7 +153,8 @@ const companyUpdateSchema = z.object({
 export async function registerRoutes(app: Express): Promise<Server> {
   setupAuth(app);
   registerInquiryRoute(app);
-  registerSafeRoutes(app, { company: companyScope, stores: storeScope });
+  registerSafeRoutes(app, { company: companyScope, stores: liveStoreScope });
+  registerSetupRoutes(app, { company: companyScope });
 
   // --- Public: what a company's login page needs for branding ---
 
@@ -262,7 +278,33 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const store = await storage.getStore(parseInt(req.params.id));
       if (!store) return res.status(404).json({ error: "Store not found" });
       if (emp.role !== "admin" && store.companyId !== emp.companyId) return res.status(403).json({ error: "Forbidden" });
+      if (emp.role !== "admin" && store.pausedAt) return res.status(403).json({ error: "This store is paused." });
       res.json(await storage.updateStore(store.id, storeSchema.parse(req.body)));
+    } catch (error: any) {
+      res.status(400).json({ error: errorMessage(error) });
+    }
+  });
+
+  // Suspending service (for a store or a whole company) is the platform owner's alone. Nothing is deleted.
+  const pausedBody = z.object({ paused: z.boolean() });
+
+  app.put("/api/stores/:id/paused", isAuthenticated, requireRole(PLATFORM), async (req, res) => {
+    try {
+      const { paused } = pausedBody.parse(req.body);
+      const store = await storage.setStorePaused(parseInt(req.params.id), paused);
+      if (!store) return res.status(404).json({ error: "Store not found" });
+      res.json(store);
+    } catch (error: any) {
+      res.status(400).json({ error: errorMessage(error) });
+    }
+  });
+
+  app.put("/api/companies/:id/paused", isAuthenticated, requireRole(PLATFORM), async (req, res) => {
+    try {
+      const { paused } = pausedBody.parse(req.body);
+      const company = await storage.setCompanyPaused(parseInt(req.params.id), paused);
+      if (!company) return res.status(404).json({ error: "Company not found" });
+      res.json(publicCompany(company));
     } catch (error: any) {
       res.status(400).json({ error: errorMessage(error) });
     }
@@ -617,7 +659,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const emp: Employee = req.employee;
       const companyId = companyScope(emp, req.query.companyId);
-      let storeIds = await storeScope(emp);
+      let storeIds = await liveStoreScope(emp);
       const wanted = req.query.storeId ? parseInt(req.query.storeId as string) : undefined;
       if (wanted !== undefined) storeIds = storeIds && !storeIds.includes(wanted) ? [] : [wanted];
       const limit = req.query.limit ? parseInt(req.query.limit as string) : 200;
@@ -636,7 +678,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const emp: Employee = req.employee;
       const companyId = companyScope(emp, req.query.companyId);
-      let storeIds = await storeScope(emp);
+      let storeIds = await liveStoreScope(emp);
       const wanted = req.query.storeId ? parseInt(req.query.storeId as string) : undefined;
       if (wanted !== undefined) storeIds = storeIds && !storeIds.includes(wanted) ? [] : [wanted];
       if (companyId === undefined && wanted === undefined) {
@@ -711,6 +753,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(403).json({ error: "Forbidden: You can only submit your own reconciliations" });
       }
       if (reconciliation.isSubmitted) return res.status(400).json({ error: "This reconciliation has already been submitted" });
+      if (await isStorePaused(reconciliation.storeId)) return res.status(403).json({ error: "This store is paused." });
       const blocked = voidBlock(reconciliation);
       if (blocked) return res.status(400).json({ error: blocked });
 

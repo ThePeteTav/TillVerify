@@ -12,6 +12,7 @@ export interface CompanyBrand {
   slug: string;
   logo: string | null;
   primaryColor: string;
+  paused?: boolean; // service suspended by TillVerify
 }
 
 export interface AuthUser {
@@ -27,6 +28,7 @@ export interface AuthUser {
   // Every company a Company Admin can work in (only filled when there is more than one).
   companies: CompanyBrand[];
   stores: { id: number; name: string }[];
+  pausedStores: string[]; // their stores that are suspended
 }
 
 export function useAuth() {

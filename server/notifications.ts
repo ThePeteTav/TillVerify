@@ -1,4 +1,4 @@
-// Sends a company's notifications: to Teams and Slack channels (webhook links), and as direct
+// Sends a company's notifications: to Teams and Slack channels and Google Chat spaces (webhook links), and as direct
 // messages to people (a Teams "Workflows" flow, or a Slack app's bot token).
 // Messages go out in the background: a problem sending never blocks or fails an employee's close,
 // and nothing here is ever shown to the employee.
@@ -12,10 +12,10 @@ import { DEFAULT_TEMPLATES, EVENT_INFO, renderTemplate, type NotificationEvent }
 import { finalDeposit, reasonLabel, tmSales, versusTm } from "@shared/deposit";
 import { companyUrl } from "@shared/domain";
 
-type Service = "teams" | "slack";
-const SERVICE_NAME: Record<Service, string> = { teams: "Teams", slack: "Slack" };
+type Service = "teams" | "slack" | "gchat";
+const SERVICE_NAME: Record<Service, string> = { teams: "Teams", slack: "Slack", gchat: "Google Chat" };
 
-// Only real Teams/Slack webhook addresses are accepted, so this can't be pointed at anything else.
+// Only real Teams/Slack/Google Chat webhook addresses are accepted, so this can't be pointed at anything else.
 export function webhookProblem(kind: Service, value: string): string | null {
   let url: URL;
   try {
@@ -29,6 +29,12 @@ export function webhookProblem(kind: Service, value: string): string | null {
   const host = url.hostname.toLowerCase();
   if (kind === "slack") {
     return host === "hooks.slack.com" ? null : "A Slack webhook link starts with https://hooks.slack.com/";
+  }
+  if (kind === "gchat") {
+    return host === "chat.googleapis.com" && /^\/v1\/spaces\/[^/]+\/messages$/.test(url.pathname) &&
+      url.searchParams.has("key") && url.searchParams.has("token")
+      ? null
+      : "A Google Chat webhook link starts with https://chat.googleapis.com/v1/spaces/ and includes a key and a token.";
   }
   return host.endsWith(".logic.azure.com") || host.endsWith(".api.powerplatform.com")
     ? null
@@ -66,6 +72,17 @@ function slackText(m: Message): string {
   if (m.link) parts.push(`<${m.link.url}|${esc(m.link.label)}>`);
   return parts.join("\n");
 }
+
+// Google Chat reads <...> as mentions and links, so those characters are dropped from the wording.
+function googleChatText(m: Message): string {
+  const plain = (s: string) => s.replace(/[<>]/g, "");
+  const parts = [`*${plain(m.title)}*`, ...m.lines.map(plain)];
+  if (m.link) parts.push(`<${m.link.url}|${plain(m.link.label)}>`);
+  return parts.join("\n");
+}
+
+const channelPayload = (service: Service, m: Message) =>
+  service === "slack" ? { text: slackText(m) } : service === "gchat" ? { text: googleChatText(m) } : teamsChannelPayload(m);
 
 function teamsCard(m: Message) {
   return {
@@ -161,9 +178,9 @@ async function sendDirect(settings: NotificationSettings, email: string, m: Mess
 const outcome = (problem: string | null) => (problem ? { lastError: problem } : { lastError: null, lastSentAt: new Date() });
 
 async function sendChannel(dest: NotificationDestination, m: Message): Promise<string | null> {
-  const service: Service = dest.kind === "slack" ? "slack" : "teams";
+  const service: Service = dest.kind === "slack" || dest.kind === "gchat" ? dest.kind : "teams";
   const problem = dest.webhook
-    ? await postWebhook(service, decryptSecret(dest.webhook), service === "slack" ? { text: slackText(m) } : teamsChannelPayload(m))
+    ? await postWebhook(service, decryptSecret(dest.webhook), channelPayload(service, m))
     : "No webhook link is set up.";
   await storage.updateNotificationDestination(dest.id, outcome(problem));
   if (problem) console.error(`Notification ${dest.id} failed: ${problem}`);

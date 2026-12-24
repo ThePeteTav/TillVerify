@@ -10,7 +10,8 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Pencil, Plus, Trash2 } from "lucide-react";
+import { Pause, Pencil, Play, Plus, Trash2 } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
 import { isCompanyLevel } from "@shared/roles";
 import { type StoreRow, cleanError, money, withCompany } from "./shared";
 
@@ -73,6 +74,22 @@ export default function StoresTab({ companyId }: { companyId: number | null }) {
     onError: (error: Error) => toast({ title: "Couldn't save", description: cleanError(error), variant: "destructive" }),
   });
 
+  const pauseMutation = useMutation({
+    mutationFn: async (s: StoreRow) => apiRequest("PUT", `/api/stores/${s.id}/paused`, { paused: !s.pausedAt }),
+    onSuccess: (_res, s) => {
+      refresh();
+      toast({ title: s.pausedAt ? `${s.name} is running again` : `${s.name} is paused` });
+    },
+    onError: (error: Error) => toast({ title: "Couldn't change it", description: cleanError(error), variant: "destructive" }),
+  });
+
+  const togglePause = (s: StoreRow) => {
+    const question = s.pausedAt
+      ? `Resume ${s.name}? Its staff can use it again right away.`
+      : `Pause ${s.name}? Nobody at the company can count, view or export this store until you resume it. Nothing is deleted.`;
+    if (confirm(question)) pauseMutation.mutate(s);
+  };
+
   const deleteMutation = useMutation({
     mutationFn: async (id: number) => apiRequest("DELETE", `/api/stores/${id}`),
     onSuccess: () => {
@@ -113,15 +130,27 @@ export default function StoresTab({ companyId }: { companyId: number | null }) {
             <TableBody>
               {stores.map((s) => (
                 <TableRow key={s.id} data-testid={`row-store-${s.id}`}>
-                  <TableCell className="font-medium">{s.name}</TableCell>
+                  <TableCell className="font-medium">
+                    {s.name}
+                    {s.pausedAt && <Badge variant="destructive" className="ml-2">Paused</Badge>}
+                  </TableCell>
                   <TableCell>{money(s.startingCash)}</TableCell>
                   <TableCell>{money(s.tolerance)}</TableCell>
                   <TableCell>{s.googleSheetId ? "Connected" : <span className="text-muted-foreground">Not set</span>}</TableCell>
                   {canEdit && (
                     <TableCell className="text-right space-x-1">
-                      <Button variant="ghost" size="icon" onClick={() => startEdit(s)} data-testid={`button-edit-store-${s.id}`}>
-                        <Pencil className="h-4 w-4" />
-                      </Button>
+                      {(isOwner || !s.pausedAt) && (
+                        <Button variant="ghost" size="icon" title="Edit" onClick={() => startEdit(s)} data-testid={`button-edit-store-${s.id}`}>
+                          <Pencil className="h-4 w-4" />
+                        </Button>
+                      )}
+                      {isOwner && (
+                        <Button variant="ghost" size="icon" title={s.pausedAt ? "Resume" : "Pause"}
+                          aria-label={s.pausedAt ? `Resume ${s.name}` : `Pause ${s.name}`}
+                          disabled={pauseMutation.isPending} onClick={() => togglePause(s)} data-testid={`button-pause-store-${s.id}`}>
+                          {s.pausedAt ? <Play className="h-4 w-4" /> : <Pause className="h-4 w-4" />}
+                        </Button>
+                      )}
                       {isOwner && (
                         <Button
                           variant="ghost"

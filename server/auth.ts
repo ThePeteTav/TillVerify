@@ -87,9 +87,16 @@ const failedChangeLimiter = rateLimit({
   message: { message: "Too many wrong tries. Try again in 15 minutes." },
 });
 
-export function publicCompany(company: { id: number; name: string; slug: string; logo: string | null; primaryColor: string }) {
-  return { id: company.id, name: company.name, slug: company.slug, logo: company.logo, primaryColor: company.primaryColor };
+export function publicCompany(company: { id: number; name: string; slug: string; logo: string | null; primaryColor: string; pausedAt?: Date | null }) {
+  return {
+    id: company.id, name: company.name, slug: company.slug, logo: company.logo, primaryColor: company.primaryColor,
+    paused: !!company.pausedAt,
+  };
 }
+
+// Deliberately says nothing about why: employees see this too.
+const pausedMessage = (name: string) =>
+  `TillVerify is paused for ${name}. Nothing has been deleted. Please ask your company's owner to contact TillVerify.`;
 
 // An Owner or Company Admin with several companies works in one at a time. This returns them as if they
 // belonged to the company they picked, so everything downstream (stores, reports, employees) is scoped to it.
@@ -117,6 +124,7 @@ export async function describeUser(rawEmployee: Employee, activeId?: number) {
     company: company ? publicCompany(company) : null,
     companies: accessible.length > 1 ? accessible.map(publicCompany) : [],
     stores: userStores.map((s) => ({ id: s.id, name: s.name })),
+    pausedStores: (await storage.getStoresForEmployee(employee, true)).filter((s) => s.pausedAt).map((s) => s.name),
   };
 }
 
@@ -151,6 +159,7 @@ export function setupAuth(app: Express) {
       if (companySlug) {
         const company = typeof companySlug === "string" ? await storage.getCompanyBySlug(companySlug) : undefined;
         if (!company) return res.status(401).json({ message: "Incorrect ID or PIN/password" });
+        if (company.pausedAt) return res.status(403).json({ message: pausedMessage(company.name), code: "PAUSED" });
         companyId = company.id;
       }
 
@@ -467,6 +476,11 @@ export const isAuthenticated: RequestHandler = async (req: any, res, next) => {
     return res.status(403).json({ message: "Turn on two-step login first.", code: "SETUP_TWO_FACTOR" });
   }
   req.employee = await withActiveCompany(employee, req.session.activeCompanyId);
+  // A paused company can't use anything. The platform owner is never affected.
+  if (req.employee.role !== "admin" && req.employee.companyId) {
+    const company = await storage.getCompany(req.employee.companyId);
+    if (company?.pausedAt) return res.status(403).json({ message: pausedMessage(company.name), code: "PAUSED" });
+  }
   next();
 };
 

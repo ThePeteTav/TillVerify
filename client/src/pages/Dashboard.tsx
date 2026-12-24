@@ -307,7 +307,15 @@ export default function Dashboard() {
 
       {/* Main Content */}
       <main className="container mx-auto px-4 py-8">
-        {stores.length === 0 && (
+        {(user?.pausedStores?.length ?? 0) > 0 && (
+          <Alert className="max-w-2xl mx-auto mb-6" data-testid="alert-store-paused">
+            <AlertDescription>
+              {user!.pausedStores.join(", ")} {user!.pausedStores.length === 1 ? "is" : "are"} paused. Nothing has been
+              deleted. Please ask your company's owner to contact TillVerify.
+            </AlertDescription>
+          </Alert>
+        )}
+        {stores.length === 0 && !user?.pausedStores?.length && (
           <Alert variant="destructive" className="max-w-4xl mx-auto mb-6">
             <AlertDescription>
               Your account isn't assigned to a store yet, so you can't submit a reconciliation. Ask your manager to assign you one.

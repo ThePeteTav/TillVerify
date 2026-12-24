@@ -8,6 +8,7 @@ export interface Company {
   slug: string;
   logo: string | null;
   primaryColor: string;
+  paused?: boolean;
 }
 
 export interface StoreRow {
@@ -20,6 +21,7 @@ export interface StoreRow {
   requireManagerApproval: boolean;
   googleSheetId: string | null;
   openDays: number[]; // 0 = Sunday
+  pausedAt: string | null;
 }
 
 export interface EmployeeRow {

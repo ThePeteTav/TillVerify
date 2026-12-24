@@ -16,12 +16,13 @@ import { Pencil, Plus, Send, Trash2 } from "lucide-react";
 import { type StoreRow, cleanError, withCompany } from "./shared";
 import MessageEditor from "./MessageEditor";
 import ClosedDays from "./ClosedDays";
+import ConnectHelp, { GoogleChatHelp } from "./ConnectHelp";
 import {
   DEFAULT_TEMPLATES, EVENT_INFO, NOTIFICATION_EVENTS, unknownFields,
   type MessageTemplate, type MessageTemplates, type NotificationEvent,
 } from "@shared/notificationTemplates";
 
-type Kind = "teams" | "slack" | "person";
+type Kind = "teams" | "slack" | "gchat" | "person";
 
 interface Recipient {
   id: number;
@@ -60,7 +61,7 @@ interface Notifications {
   managersByStore: { store: string; managers: { name: string; email: string | null }[] }[];
 }
 
-const KIND_LABEL: Record<Kind, string> = { person: "Person", teams: "Teams channel", slack: "Slack channel" };
+const KIND_LABEL: Record<Kind, string> = { person: "Person", teams: "Teams channel", slack: "Slack channel", gchat: "Google Chat space" };
 
 const TIME_ZONES = [
   ["America/New_York", "Eastern"],
@@ -233,26 +234,7 @@ export default function NotificationsTab({ companyId }: { companyId: number | nu
                 Save
               </Button>
             </div>
-            <details className="text-sm text-muted-foreground">
-              <summary className="cursor-pointer">How do I get this?</summary>
-              {slack ? (
-                <ol className="list-decimal pl-5 pt-2 space-y-1">
-                  <li>Go to api.slack.com/apps, choose Create New App, then From scratch. Name it TillVerify (messages show that name) and pick your workspace.</li>
-                  <li>Under OAuth &amp; Permissions, add the Bot Token Scopes chat:write, users:read and users:read.email.</li>
-                  <li>Press Install to Workspace and approve it.</li>
-                  <li>Copy the Bot User OAuth Token (starts with xoxb-) and paste it here.</li>
-                </ol>
-              ) : (
-                <ol className="list-decimal pl-5 pt-2 space-y-1">
-                  <li>In Teams, open the Workflows app and create a flow from blank.</li>
-                  <li>Trigger: <b>When a Teams webhook request is received</b>. Set who can trigger it to <b>Anyone</b>.</li>
-                  <li>Add the action <b>Post card in a chat or channel</b>. Post as: Flow bot. Post in: Chat with Flow bot.</li>
-                  <li>Recipient (as an expression): <code>triggerBody()?['recipient']</code></li>
-                  <li>Adaptive Card (as an expression): <code>triggerBody()?['card']</code></li>
-                  <li>Save, copy the link from the trigger and paste it here. Add a second owner to the flow.</li>
-                </ol>
-              )}
-            </details>
+            <ConnectHelp service={settings.dmService} />
           </div>
 
           <div className="space-y-2">
@@ -487,6 +469,7 @@ export default function NotificationsTab({ companyId }: { companyId: number | nu
                     <SelectItem value="person">Person (direct message)</SelectItem>
                     <SelectItem value="teams">Teams channel or chat</SelectItem>
                     <SelectItem value="slack">Slack channel</SelectItem>
+                    <SelectItem value="gchat">Google Chat space</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
@@ -505,11 +488,15 @@ export default function NotificationsTab({ companyId }: { companyId: number | nu
                 <Label htmlFor="n-url">Webhook link{needsLink ? "" : " (leave blank to keep)"}</Label>
                 <Input id="n-url" type="password" autoComplete="off" value={form.webhookUrl} disabled={fixedAddress}
                   onChange={(e) => setForm({ ...form, webhookUrl: e.target.value })} data-testid="input-recipient-url" />
-                <p className="text-xs text-muted-foreground">
-                  {form.kind === "teams"
-                    ? "In Teams, open the channel or chat, choose ⋯ then Workflows, pick the webhook template, finish the steps and copy the link."
-                    : "At api.slack.com/apps, turn on Incoming Webhooks for your app, add one to the channel and copy the link."}
-                </p>
+                {form.kind === "gchat" ? (
+                  <GoogleChatHelp />
+                ) : (
+                  <p className="text-xs text-muted-foreground">
+                    {form.kind === "teams"
+                      ? "In Teams, open the channel or chat, choose ⋯ then Workflows, pick the webhook template, finish the steps and copy the link."
+                      : "At api.slack.com/apps, turn on Incoming Webhooks for your app, add one to the channel and copy the link."}
+                  </p>
+                )}
               </div>
             )}
             {stores.length > 1 && (

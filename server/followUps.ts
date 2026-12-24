@@ -27,7 +27,8 @@ async function followUpCompany(companyId: number, now: Date) {
     const late = nowAt - (day * DAY_MINUTES + minutesOfDay(clock));
     return late >= 0 && late < CATCH_UP_MINUTES;
   };
-  const stores = await storage.getStores({ companyId });
+  // A paused store gets nothing.
+  const stores = (await storage.getStores({ companyId })).filter((s) => !s.pausedAt);
 
   if (wanted("reminder") || wanted("overdue")) {
     const pending = await storage.getReconciliations({ companyId, pendingReview: true, limit: 1000 });
@@ -89,6 +90,7 @@ async function followUpCompany(companyId: number, now: Date) {
 
 export async function sendDueFollowUps(now = new Date()) {
   for (const company of await storage.getCompanies()) {
+    if (company.pausedAt) continue;
     try {
       await followUpCompany(company.id, now);
     } catch (error: any) {

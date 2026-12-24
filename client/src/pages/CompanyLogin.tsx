@@ -43,6 +43,15 @@ export default function CompanyLogin({ slug, signedInAs }: { slug: string; signe
         </div>
       </header>
       <main className="flex-1 flex flex-col items-center justify-center gap-6 px-4 py-12">
+        {company.paused ? (
+          <div className="max-w-sm text-center space-y-2" data-testid="service-paused">
+            <h2 className="text-2xl font-bold">TillVerify is paused</h2>
+            <p className="text-muted-foreground">
+              Nothing has been deleted. Please ask your company's owner to contact TillVerify.
+            </p>
+          </div>
+        ) : (
+        <>
         <div className="text-center">
           <h2 className="text-3xl font-bold">Cash Reconciliation</h2>
           <p className="text-muted-foreground mt-1">Sign in with your Employee ID and PIN</p>
@@ -54,6 +63,8 @@ export default function CompanyLogin({ slug, signedInAs }: { slug: string; signe
           </p>
         )}
         <PinLogin companySlug={slug} />
+        </>
+        )}
       </main>
       <footer className="py-4 text-center text-xs text-muted-foreground">Powered by TillVerify</footer>
     </div>
