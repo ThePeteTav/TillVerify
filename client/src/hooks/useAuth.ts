@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiRequest, getQueryFn } from "@/lib/queryClient";
 import type { Role } from "@shared/roles";
 import { companyFromHost, companyUrl } from "@shared/domain";
+import { isInstalledApp } from "@/lib/webApp";
 
 export type { Role };
 
@@ -61,6 +62,8 @@ export function useLogout() {
     // A full page load also guarantees nothing from the old session is left on screen.
     // On a company's own address that is simply the front page.
     const onCompanyAddress = !!companyFromHost(window.location.hostname);
-    window.location.assign(!onCompanyAddress && slug ? companyUrl(window.location.origin, slug) : "/");
+    // An installed app stays on the address it was added from: any other one opens outside the app.
+    const companyPage = slug && (isInstalledApp() ? `/c/${slug}` : companyUrl(window.location.origin, slug));
+    window.location.assign(!onCompanyAddress && companyPage ? companyPage : "/");
   };
 }

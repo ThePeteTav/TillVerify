@@ -9,6 +9,7 @@ import { LogOut } from "lucide-react";
 import { useAuth, useLogout } from "@/hooks/useAuth";
 import { applyBrand } from "@/lib/brand";
 import { setPageTitle } from "@/lib/pageTitle";
+import { setHomeScreenPage } from "@/lib/webApp";
 import { companyFromHost } from "@shared/domain";
 import Landing from "@/pages/Landing";
 import Inquiry from "@/pages/Inquiry";
@@ -35,12 +36,12 @@ function AdminRoute() {
   return (
     <div className="min-h-screen bg-background">
       <header className="border-b bg-card">
-        <div className="container mx-auto px-4 py-4 flex items-center justify-between">
+        <div className="container mx-auto px-4 py-4 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             {user?.company?.logo && <img src={user.company.logo} alt="" className="h-10 max-w-[160px] object-contain" />}
             <h1 className="text-2xl font-bold">{role === "admin" ? "TillVerify Admin" : "Manage"}</h1>
           </div>
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             {role !== "admin" && (
               <Link href="/" className="text-primary hover:underline" data-testid="link-back-to-dashboard">
                 Back to Reconciliation
@@ -94,6 +95,12 @@ function Router() {
   useEffect(() => {
     if (user?.company) setPageTitle(user.company.name);
   }, [user?.company?.name]);
+
+  // Signed in to a company on the main address, a home screen icon added now still opens their page.
+  useEffect(() => {
+    const slug = user?.company?.slug;
+    if (slug && !companyFromHost(window.location.hostname)) setHomeScreenPage(slug);
+  }, [user?.company?.slug]);
 
   if (isLoading) {
     return <div className="min-h-screen flex items-center justify-center text-muted-foreground">Loading...</div>;
