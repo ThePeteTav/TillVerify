@@ -20,7 +20,29 @@ export const dayLabel = (day: number) => new Date(day * 24 * HOUR).toLocaleDateS
 
 export const minutesOfDay = (clock: string) => Number(clock.slice(0, 2)) * 60 + Number(clock.slice(3, 5));
 
-export function nextOpenDay(after: number, openDays: number[]): number | null {
-  for (let day = after + 1; day <= after + 7; day++) if (openDays.includes(weekday(day))) return day;
+/** "2026-12-25" */
+export const dateKey = (day: number) => new Date(day * 24 * HOUR).toISOString().slice(0, 10);
+
+export type IsOpen = (day: number) => boolean;
+
+/** When a store is open: its weekdays, less the company's closed dates. */
+export function openCheck(openDays: number[], closedDays: { date: string }[]): IsOpen {
+  const closed = new Set(closedDays.map((c) => c.date));
+  return (day) => openDays.includes(weekday(day)) && !closed.has(dateKey(day));
+}
+
+export function nextOpenDay(after: number, isOpen: IsOpen): number | null {
+  for (let day = after + 1; day <= after + 31; day++) if (isOpen(day)) return day;
   return null;
+}
+
+/**
+ * The safe's counting day this week is `day`. If the store is closed then, the count is due on the
+ * next open day, and one made on the last open day beforehand already covers it.
+ */
+export function countWindow(day: number, isOpen: IsOpen): { due: number | null; since: number } {
+  if (isOpen(day)) return { due: day, since: day };
+  let since = day - 1;
+  while (since > day - 7 && !isOpen(since)) since -= 1;
+  return { due: nextOpenDay(day, isOpen), since };
 }

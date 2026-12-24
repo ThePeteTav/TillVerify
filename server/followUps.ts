@@ -2,7 +2,7 @@
 // The app checks every few minutes; what has already gone out is remembered in the database.
 import { storage } from "./storage";
 import { notifyFollowUp, notifyNoClose, notifySafeCount } from "./notifications";
-import { businessDay, localTime, minutesOfDay, nextOpenDay, weekday } from "./localTime";
+import { businessDay, countWindow, dateKey, localTime, minutesOfDay, nextOpenDay, openCheck, weekday } from "./localTime";
 import { DEFAULT_SAFE } from "@shared/safe";
 
 // A message missed while the app was restarting still goes out; anything older is left alone,
@@ -19,6 +19,9 @@ async function followUpCompany(companyId: number, now: Date) {
 
   const zone = settings.timeZone;
   const local = localTime(now, zone);
+  // Nothing at all goes out on a day the company is closed.
+  const closed = settings.closedDays;
+  if (closed.some((c) => c.date === dateKey(local.day))) return;
   const nowAt = local.day * DAY_MINUTES + local.minutes;
   const isDue = (day: number, clock: string) => {
     const late = nowAt - (day * DAY_MINUTES + minutesOfDay(clock));
@@ -33,7 +36,7 @@ async function followUpCompany(companyId: number, now: Date) {
       if (rec.voidStatus !== "none" || !["pending", "awaiting_approval"].includes(rec.verificationStatus)) continue;
       const store = stores.find((s) => s.id === rec.storeId);
       if (!store?.requireManagerApproval) continue;
-      const due = nextOpenDay(businessDay(rec.submittedAt ?? rec.createdAt, zone), store.openDays);
+      const due = nextOpenDay(businessDay(rec.submittedAt ?? rec.createdAt, zone), openCheck(store.openDays, closed));
       if (due === null) continue;
       for (const [event, clock] of [["reminder", settings.reminderTime], ["overdue", settings.overdueTime]] as const) {
         if (wanted(event) && isDue(due, clock) && (await storage.claimNotification(`${event}:${rec.id}`))) {
@@ -48,18 +51,21 @@ async function followUpCompany(companyId: number, now: Date) {
       const { countDay } = store.safeSettings ?? DEFAULT_SAFE;
       // This week's counting day: today, or the last one before it.
       const day = local.day - ((weekday(local.day) - countDay + 7) % 7);
+      const isOpen = openCheck(store.openDays, closed);
+      const { due, since } = countWindow(day, isOpen);
+      if (due === null) continue;
       // A store added after that day's reminder has nothing to answer for yet.
       if (store.createdAt) {
         const added = localTime(store.createdAt, zone);
-        if (added.day * DAY_MINUTES + added.minutes >= day * DAY_MINUTES + minutesOfDay(settings.reminderTime)) continue;
+        if (added.day * DAY_MINUTES + added.minutes >= due * DAY_MINUTES + minutesOfDay(settings.reminderTime)) continue;
       }
-      const first = nextOpenDay(day, store.openDays);
-      const late = first === null ? null : nextOpenDay(first, store.openDays);
-      for (const [event, on, clock] of [["safe_due", day, settings.reminderTime], ["safe_overdue", late, settings.overdueTime]] as const) {
+      const first = nextOpenDay(due, isOpen);
+      const late = first === null ? null : nextOpenDay(first, isOpen);
+      for (const [event, on, clock] of [["safe_due", due, settings.reminderTime], ["safe_overdue", late, settings.overdueTime]] as const) {
         if (on === null || !wanted(event) || !isDue(on, clock)) continue;
         const [last] = await storage.getSafeCounts(store.id, 1);
-        if (last && businessDay(last.createdAt, zone) >= day) continue;
-        if (await storage.claimNotification(`${event}:${store.id}:${day}`)) await notifySafeCount(event, store, day);
+        if (last && businessDay(last.createdAt, zone) >= since) continue;
+        if (await storage.claimNotification(`${event}:${store.id}:${day}`)) await notifySafeCount(event, store, due);
       }
     }
   }
@@ -68,7 +74,7 @@ async function followUpCompany(companyId: number, now: Date) {
   for (const store of stores) {
     // Yesterday too, for a check that runs after midnight.
     for (const day of [local.day - 1, local.day]) {
-      if (!store.openDays.includes(weekday(day)) || !isDue(day, settings.closeByTime)) continue;
+      if (!openCheck(store.openDays, closed)(day) || !isDue(day, settings.closeByTime)) continue;
       // A store added after that day's deadline has nothing to answer for yet.
       if (store.createdAt) {
         const added = localTime(store.createdAt, zone);

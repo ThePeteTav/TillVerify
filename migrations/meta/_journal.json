@@ -92,6 +92,13 @@
       "when": 1798075374268,
       "tag": "0012_passkeys",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1798077075004,
+      "tag": "0013_closed_days",
+      "breakpoints": true
     }
   ]
 }

@@ -147,6 +147,12 @@ export const notificationDestinations = pgTable("notification_destinations", {
 }, (t) => [index("notification_destinations_company_idx").on(t.companyId)]);
 
 // One row per company: the Teams direct-message link, timing, wording, and what store managers get.
+/** A date the whole company is closed, such as "2026-12-25". */
+export interface ClosedDay {
+  date: string;
+  name: string;
+}
+
 export const notificationSettings = pgTable("notification_settings", {
   companyId: integer("company_id").primaryKey(),
   dmService: text("dm_service").notNull().default("teams"), // 'teams' | 'slack': how direct messages go out
@@ -161,6 +167,7 @@ export const notificationSettings = pgTable("notification_settings", {
   managerEvents: jsonb("manager_events").$type<string[]>().notNull()
     .default(sql`'["verify_needed","count_off","reminder","deposit_off","safe_due"]'::jsonb`),
   templates: jsonb("templates").$type<MessageTemplates>().notNull().default(sql`'{}'::jsonb`), // missing = default wording
+  closedDays: jsonb("closed_days").$type<ClosedDay[]>().notNull().default(sql`'[]'::jsonb`), // holidays: nothing is sent
   dmLastSentAt: timestamp("dm_last_sent_at"),
   dmLastError: text("dm_last_error"),
 });
@@ -415,6 +422,10 @@ export const notificationSettingsSchema = z.object({
   closeByTime: clockTime.optional(),
   managerEvents: z.array(z.enum(NOTIFICATION_EVENTS)).optional(),
   templates: messageTemplates.optional(),
+  closedDays: z.array(z.object({
+    date: z.string().refine((d) => /^\d{4}-\d{2}-\d{2}$/.test(d) && new Date(`${d}T00:00:00Z`).toJSON()?.startsWith(d) === true, "Pick a date"),
+    name: z.string().trim().max(60),
+  })).max(200).optional(),
 });
 
 export const vendorCheckSchema = z.object({

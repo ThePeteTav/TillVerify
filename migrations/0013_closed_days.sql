@@ -1,0 +1,1 @@
+ALTER TABLE "notification_settings" ADD COLUMN "closed_days" jsonb DEFAULT '[]'::jsonb NOT NULL;

@@ -15,6 +15,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Pencil, Plus, Send, Trash2 } from "lucide-react";
 import { type StoreRow, cleanError, withCompany } from "./shared";
 import MessageEditor from "./MessageEditor";
+import ClosedDays from "./ClosedDays";
 import {
   DEFAULT_TEMPLATES, EVENT_INFO, NOTIFICATION_EVENTS, unknownFields,
   type MessageTemplate, type MessageTemplates, type NotificationEvent,
@@ -46,6 +47,7 @@ interface Settings {
   closeByTime: string;
   managerEvents: string[];
   templates: MessageTemplates;
+  closedDays: { date: string; name: string }[];
   dmLastSentAt: string | null;
   dmLastError: string | null;
 }
@@ -405,12 +407,15 @@ export default function NotificationsTab({ companyId }: { companyId: number | nu
         </CardContent>
       </Card>
 
+      <ClosedDays days={settings.closedDays} saving={saveSettings.isPending}
+        onSave={(closedDays, done) => saveSettings.mutate({ closedDays }, { onSuccess: () => { done(); toast({ title: "Closed days saved" }); } })} />
+
       <Card>
         <CardHeader>
           <CardTitle>Timing</CardTitle>
           <p className="text-sm text-muted-foreground">
-            Deposit reminders go out on the store's next open day. Safe messages use the same two times. Set each store's open days on the Stores tab. Holidays aren't
-            skipped.
+            Deposit reminders go out on the store's next open day. Safe messages use the same two times. Set each store's open days on the Stores tab, and holidays under Closed
+            days above.
           </p>
         </CardHeader>
         <CardContent className="space-y-4">

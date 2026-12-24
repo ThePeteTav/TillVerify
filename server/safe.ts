@@ -4,7 +4,7 @@ import type { Express } from "express";
 import { z } from "zod";
 import { storage } from "./storage";
 import { isAuthenticated, requireRole } from "./auth";
-import { businessDay, weekday } from "./localTime";
+import { businessDay, countWindow, openCheck, weekday } from "./localTime";
 import { isCompanyLevel } from "@shared/roles";
 import { DEFAULT_SAFE, countedTotal, mixTotal } from "@shared/safe";
 import type { Employee, Store } from "@shared/schema";
@@ -37,10 +37,10 @@ interface Scope {
 
 /** Has nobody counted since the store's last counting day (today included)? */
 async function isDue(store: Store, countDay: number, lastCount: Date | undefined): Promise<boolean> {
-  const { timeZone } = await storage.getNotificationSettings(store.companyId!);
+  const { timeZone, closedDays } = await storage.getNotificationSettings(store.companyId!);
   let day = businessDay(new Date(), timeZone);
   while (weekday(day) !== countDay) day -= 1;
-  return !lastCount || businessDay(lastCount, timeZone) < day;
+  return !lastCount || businessDay(lastCount, timeZone) < countWindow(day, openCheck(store.openDays, closedDays)).since;
 }
 
 export function registerSafeRoutes(app: Express, scope: Scope) {
