@@ -64,6 +64,20 @@
       "when": 1797960452052,
       "tag": "0008_voids_and_company_owner",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1798071110407,
+      "tag": "0009_temp_passcodes_and_inquiries",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1798072032526,
+      "tag": "0010_safe_counts",
+      "breakpoints": true
     }
   ]
 }

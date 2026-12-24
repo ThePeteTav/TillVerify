@@ -19,6 +19,8 @@ export interface AuthUser {
   name: string;
   role: Role;
   twoFactorEnabled: boolean;
+  // Signed in with a temporary PIN/password that someone else chose.
+  mustChangePin: boolean;
   companyId: number | null;
   company: CompanyBrand | null;
   // Every company a Company Admin can work in (only filled when there is more than one).

@@ -12,7 +12,7 @@ import { Download, Eye, Lock } from "lucide-react";
 import ReportDialog from "./ReportDialog";
 import VoidControls from "./VoidControls";
 import { Checkbox } from "@/components/ui/checkbox";
-import { versusTm } from "@shared/deposit";
+import { selfChecked, versusTm } from "@shared/deposit";
 import {
   type ReconciliationRow,
   type StoreRow,
@@ -150,6 +150,7 @@ export default function ReportsTab({ companyId, companyName }: { companyId: numb
                       {r.voidStatus === "voided" ? <Badge variant="destructive">Voided</Badge>
                         : r.voidStatus === "requested" ? <Badge variant="destructive">Void requested</Badge>
                         : <VerificationBadge status={r.verificationStatus} />}
+                      {selfChecked(r) && <div className="text-xs text-muted-foreground">Self-checked</div>}
                     </TableCell>
                     <TableCell className="text-right whitespace-nowrap">
                       {/* A locked report can't be opened, so voiding it starts here */}

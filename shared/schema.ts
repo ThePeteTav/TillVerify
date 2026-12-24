@@ -1,4 +1,5 @@
 import { sql } from "drizzle-orm";
+import type { SafeSettings, SafeCounted } from "./safe";
 import {
   pgTable, text, varchar, serial, timestamp, decimal, integer, boolean, jsonb, index,
   unique, uniqueIndex, primaryKey,
@@ -45,6 +46,7 @@ export const stores = pgTable("stores", {
   requireManagerApproval: boolean("require_manager_approval").notNull().default(true),
   googleSheetId: text("google_sheet_id"),
   openDays: jsonb("open_days").$type<number[]>().notNull().default(sql`'[1,2,3,4,5]'::jsonb`), // 0 = Sunday
+  safeSettings: jsonb("safe_settings").$type<SafeSettings>(), // null = the standard change fund
   createdAt: timestamp("created_at").defaultNow(),
 }, (t) => [unique("stores_company_name_unique").on(t.companyId, t.name)]);
 
@@ -64,6 +66,8 @@ export const employees = pgTable("employees", {
   totpSecret: text("totp_secret"),
   totpLastStep: integer("totp_last_step"), // last 30-second step accepted, so a code can't be reused
   recoveryCodes: jsonb("recovery_codes").$type<string[]>().notNull().default(sql`'[]'::jsonb`),
+  // Set when someone else chose this PIN/password: they pick their own before doing anything else.
+  mustChangePin: boolean("must_change_pin").notNull().default(false),
   createdAt: timestamp("created_at").defaultNow(),
   updatedAt: timestamp("updated_at").defaultNow(),
 }, (t) => [
@@ -71,6 +75,34 @@ export const employees = pgTable("employees", {
   uniqueIndex("employees_platform_login_unique").on(t.loginId).where(sql`${t.companyId} IS NULL`),
   uniqueIndex("employees_one_owner_per_company").on(t.companyId).where(sql`${t.role} = 'owner'`),
 ]);
+
+// What visitors send through the public "get in touch" form, kept in case the e-mail goes astray.
+// Only the platform owner can read these.
+export const inquiries = pgTable("inquiries", {
+  id: serial("id").primaryKey(),
+  name: text("name").notNull(),
+  company: text("company").notNull(),
+  email: text("email").notNull(),
+  phone: text("phone").notNull().default(''),
+  stores: text("stores").notNull().default(''),
+  message: text("message").notNull().default(''),
+  emailed: boolean("emailed").notNull().default(false), // handed to the e-mail flow
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+});
+
+// Each count of a store's safe. Kept as entered; only the reason can be added afterwards.
+export const safeCounts = pgTable("safe_counts", {
+  id: serial("id").primaryKey(),
+  storeId: integer("store_id").notNull(),
+  companyId: integer("company_id").notNull(),
+  countedBy: varchar("counted_by").notNull(),
+  countedByName: text("counted_by_name").notNull(),
+  counts: jsonb("counts").$type<SafeCounted>().notNull(),
+  total: decimal("total", { precision: 10, scale: 2 }).notNull(),
+  expected: decimal("expected", { precision: 10, scale: 2 }).notNull(),
+  note: text("note"),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+}, (t) => [index("safe_counts_store_idx").on(t.storeId)]);
 
 // Extra companies an Owner or Company Admin may also work in (their own company is employees.company_id).
 // Only the platform owner assigns these.
@@ -436,6 +468,8 @@ export const insertReconciliationSchema = createInsertSchema(reconciliations).om
 });
 
 export type Company = typeof companies.$inferSelect;
+export type SavedInquiry = typeof inquiries.$inferSelect;
+export type SafeCount = typeof safeCounts.$inferSelect;
 export type Store = typeof stores.$inferSelect;
 export type StoreInput = z.infer<typeof storeSchema>;
 export type Employee = typeof employees.$inferSelect;

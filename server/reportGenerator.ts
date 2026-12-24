@@ -1,7 +1,7 @@
 import { jsPDF } from 'jspdf';
 import * as XLSX from 'xlsx';
 import type { ReconciliationWithVendorChecks } from '@shared/schema';
-import { reasonLabel, versusTm } from '@shared/deposit';
+import { selfChecked, reasonLabel, versusTm } from '@shared/deposit';
 
 export function generateReconciliationPDF(reconciliation: ReconciliationWithVendorChecks, companyLogo?: string | null): Buffer {
   const doc = new jsPDF();
@@ -160,6 +160,12 @@ export function generateReconciliationPDF(reconciliation: ReconciliationWithVend
     }
   }
 
+  const self = selfChecked(reconciliation);
+  if (self) {
+    yPos += 7;
+    doc.text(`${self}.`, leftCol, yPos);
+  }
+
   if (reconciliation.notes) {
     yPos += 10;
     doc.setFontSize(11);
@@ -264,6 +270,7 @@ function toExcelRow(r: ReconciliationWithVendorChecks) {
       'Morning Count 1': r.verifyCount1 ? parseFloat(r.verifyCount1) : '',
       'Morning Count 2': r.verifyCount2 ? parseFloat(r.verifyCount2) : '',
       'Verification Note': r.verificationNote || '',
+      'Self-Checked': selfChecked(r) ?? '',
       'Approved Deposit': r.approvedAmount ? parseFloat(r.approvedAmount) : '',
       'Approved Short/Over vs TM': r.approvedAmount ? versusTm(r) : '',
       'Approved By': r.approvedByName || '',

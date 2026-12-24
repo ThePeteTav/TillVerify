@@ -1,9 +1,11 @@
-// Sends what a visitor typed into the public inquiry form to the site owner.
+// Keeps what a visitor typed into the public inquiry form, and sends it to the site owner.
 // INQUIRY_WEBHOOK_URL is a Power Automate flow that e-mails it on. The address it
 // goes to is set in that flow, so no e-mail password is kept here.
 import type { Express } from "express";
 import rateLimit from "express-rate-limit";
 import { inquirySchema, type Inquiry } from "@shared/inquiry";
+import { isAuthenticated, requireRole } from "./auth";
+import { storage } from "./storage";
 
 const limiter = rateLimit({
   windowMs: 60 * 60 * 1000,
@@ -38,6 +40,29 @@ function emailFor(inquiry: Inquiry) {
   };
 }
 
+async function emailIt(inquiry: Inquiry): Promise<boolean> {
+  const url = process.env.INQUIRY_WEBHOOK_URL;
+  if (!url) {
+    console.error("Inquiry not e-mailed: INQUIRY_WEBHOOK_URL is not set.");
+    return false;
+  }
+  try {
+    const sent = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(emailFor(inquiry)),
+      redirect: "error",
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!sent.ok) throw new Error(`the flow answered ${sent.status}`);
+    return true;
+  } catch (error: any) {
+    // The URL is a secret, so only the reason is logged.
+    console.error(`Inquiry not e-mailed: ${error?.name === "TimeoutError" ? "timed out" : "request failed"}`);
+    return false;
+  }
+}
+
 export function registerInquiryRoute(app: Express) {
   app.post("/api/public/inquiry", limiter, async (req, res) => {
     const parsed = inquirySchema.safeParse(req.body);
@@ -45,26 +70,25 @@ export function registerInquiryRoute(app: Express) {
     // Spam gets the same answer as a real message, so it learns nothing.
     if (parsed.data.website) return res.json({ ok: true });
 
-    const url = process.env.INQUIRY_WEBHOOK_URL;
-    const failed = { error: "We couldn't send your message just now. Please try again in a little while." };
-    if (!url) {
-      console.error("Inquiry not sent: INQUIRY_WEBHOOK_URL is not set.");
-      return res.status(503).json(failed);
-    }
+    const { website: _, ...fields } = parsed.data;
+    let id: number | null = null;
     try {
-      const sent = await fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(emailFor(parsed.data)),
-        redirect: "error",
-        signal: AbortSignal.timeout(10_000),
-      });
-      if (!sent.ok) throw new Error(`the flow answered ${sent.status}`);
-      res.json({ ok: true });
+      id = await storage.saveInquiry(fields);
     } catch (error: any) {
-      // The URL is a secret, so only the reason is logged.
-      console.error(`Inquiry not sent: ${error?.name === "TimeoutError" ? "timed out" : "request failed"}`);
-      res.status(502).json(failed);
+      console.error("Inquiry not saved:", error.message);
+    }
+    const emailed = await emailIt(parsed.data);
+    if (emailed && id !== null) await storage.markInquiryEmailed(id).catch(() => {});
+    // Either one means the message isn't lost.
+    if (emailed || id !== null) return res.json({ ok: true });
+    res.status(503).json({ error: "We couldn't send your message just now. Please try again in a little while." });
+  });
+
+  app.get("/api/inquiries", isAuthenticated, requireRole(["admin"]), async (_req, res) => {
+    try {
+      res.json(await storage.getInquiries());
+    } catch (error: any) {
+      res.status(500).json({ error: error.message });
     }
   });
 }

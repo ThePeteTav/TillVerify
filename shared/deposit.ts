@@ -43,3 +43,13 @@ export const finalDeposit = (d: DepositFigures) =>
 
 /** Short (negative) or over (positive) against TM, leaving vendor checks out. */
 export const versusTm = (d: DepositFigures) => toCents(finalDeposit(d) - d.vendorCheckTotal - tmSales(d));
+
+/** A manager working alone may check their own close. It is always marked, so admins can see it. */
+export function selfChecked(rec: { userId?: string | null; verifiedBy?: string | null; approvedBy?: string | null }): string | null {
+  const counted = !!rec.userId && rec.verifiedBy === rec.userId;
+  const approved = !!rec.userId && rec.approvedBy === rec.userId;
+  if (counted && approved) return "Closed, counted and approved by the same person";
+  if (counted) return "Closed and counted by the same person";
+  if (approved) return "Closed and approved by the same person";
+  return null;
+}

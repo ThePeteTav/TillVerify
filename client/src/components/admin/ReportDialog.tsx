@@ -8,7 +8,7 @@ import ApprovalForm from "./ApprovalForm";
 import VoidControls, { VoidHistory } from "./VoidControls";
 import { isCompanyLevel } from "@shared/roles";
 import { useAuth } from "@/hooks/useAuth";
-import { finalDeposit, reasonLabel, versusTm } from "@shared/deposit";
+import { selfChecked, finalDeposit, reasonLabel, versusTm } from "@shared/deposit";
 
 const DENOMINATIONS = [
   { key: "hundreds", label: "$100", value: 100 },
@@ -157,6 +157,7 @@ export default function ReportDialog({
                 <p>
                   {report.verificationStatus === "confirmed_off" ? "Confirmed off" : "Counted"} by {report.verifiedByName ?? "—"} · {when(report.verifiedAt)}
                 </p>
+                {selfChecked(report) && <p className="font-medium">{selfChecked(report)}.</p>}
                 {report.verificationStatus === "awaiting_approval" && <p className="text-destructive">Waiting for approval.</p>}
                 {report.verifyCount1 !== null && <Line label="First count" value={money(report.verifyCount1)} />}
                 {report.verifyCount2 !== null && <Line label="Second count" value={money(report.verifyCount2)} />}

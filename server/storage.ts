@@ -16,7 +16,10 @@ import {
   type Company,
   type StoreInput,
   type VendorCheckInput,
+  inquiries, type SavedInquiry,
+  safeCounts, type SafeCount,
 } from "@shared/schema";
+import type { SafeSettings } from "@shared/safe";
 import { seesWholeCompany } from "@shared/roles";
 
 export type StoreRef = { id: number; name: string };
@@ -32,6 +35,7 @@ export interface NewEmployee {
   extraCompanyIds?: number[];
   active?: boolean;
   pin: string;
+  mustChangePin?: boolean;
   email?: string;
 }
 
@@ -353,6 +357,7 @@ export class DatabaseStorage {
           role: input.role,
           active: input.active ?? true,
           pinHash,
+          mustChangePin: input.mustChangePin ?? false,
         })
         .returning();
       if (input.storeIds?.length) {
@@ -366,7 +371,7 @@ export class DatabaseStorage {
     return (await this.getEmployeeView(id))!;
   }
 
-  async updateEmployee(id: string, updates: UpdateEmployee): Promise<EmployeeView | undefined> {
+  async updateEmployee(id: string, updates: UpdateEmployee & { mustChangePin?: boolean }): Promise<EmployeeView | undefined> {
     const patch: Partial<typeof employees.$inferInsert> = { updatedAt: new Date() };
     if (updates.loginId !== undefined) patch.loginId = updates.loginId;
     if (updates.name !== undefined) patch.name = updates.name;
@@ -374,6 +379,7 @@ export class DatabaseStorage {
     if (updates.role !== undefined) patch.role = updates.role;
     if (updates.active !== undefined) patch.active = updates.active;
     if (updates.pin !== undefined) patch.pinHash = await bcrypt.hash(updates.pin, 12);
+    if (updates.mustChangePin !== undefined) patch.mustChangePin = updates.mustChangePin;
     if (updates.resetTwoFactor) Object.assign(patch, { totpEnabled: false, totpSecret: null, totpLastStep: null, recoveryCodes: [] });
 
     const found = await db.transaction(async (tx) => {
@@ -577,6 +583,64 @@ export class DatabaseStorage {
         approvedAmount: data.status === 'verified' ? (data.count2 ?? data.count1).toFixed(2) : null,
       })
       .where(eq(reconciliations.id, id));
+  }
+
+  /**
+   * Keeps both bag counts when neither matched, before the manager is shown what should be in the bag,
+   * so they can't be re-entered. The deposit stays unverified until a reason is added.
+   */
+  async lockCounts(
+    id: number,
+    data: { verifiedBy: string; verifiedByName: string; count1: number; count2: number },
+  ): Promise<void> {
+    await db
+      .update(reconciliations)
+      .set({
+        verifiedBy: data.verifiedBy,
+        verifiedByName: data.verifiedByName,
+        verifyCount1: data.count1.toFixed(2),
+        verifyCount2: data.count2.toFixed(2),
+      })
+      .where(and(eq(reconciliations.id, id), eq(reconciliations.verificationStatus, "pending"), isNull(reconciliations.verifyCount2)));
+  }
+
+  // ---- The safe ----
+
+  async setSafeSettings(storeId: number, settings: SafeSettings): Promise<void> {
+    await db.update(stores).set({ safeSettings: settings }).where(eq(stores.id, storeId));
+  }
+
+  async getSafeCounts(storeId: number, limit: number): Promise<SafeCount[]> {
+    return db.select().from(safeCounts).where(eq(safeCounts.storeId, storeId)).orderBy(desc(safeCounts.id)).limit(limit);
+  }
+
+  async getSafeCount(id: number): Promise<SafeCount | undefined> {
+    const [row] = await db.select().from(safeCounts).where(eq(safeCounts.id, id));
+    return row;
+  }
+
+  async addSafeCount(input: Omit<SafeCount, "id" | "note" | "createdAt">): Promise<SafeCount> {
+    const [row] = await db.insert(safeCounts).values(input).returning();
+    return row;
+  }
+
+  async setSafeNote(id: number, note: string): Promise<void> {
+    await db.update(safeCounts).set({ note }).where(and(eq(safeCounts.id, id), isNull(safeCounts.note)));
+  }
+
+  // ---- Website inquiries ----
+
+  async saveInquiry(input: Omit<SavedInquiry, "id" | "emailed" | "createdAt">): Promise<number> {
+    const [row] = await db.insert(inquiries).values(input).returning({ id: inquiries.id });
+    return row.id;
+  }
+
+  async markInquiryEmailed(id: number): Promise<void> {
+    await db.update(inquiries).set({ emailed: true }).where(eq(inquiries.id, id));
+  }
+
+  async getInquiries(): Promise<SavedInquiry[]> {
+    return db.select().from(inquiries).orderBy(desc(inquiries.id)).limit(200);
   }
 
   /** Saves an approval or correction, unless someone else changed the deposit's status first. */

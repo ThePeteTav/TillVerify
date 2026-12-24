@@ -25,12 +25,14 @@ import { credentialProblem, isCompanyLevel, isOwnerLevel, manageableRoles, seesW
 import { setupAuth, isAuthenticated, requireRole, publicCompany } from "./auth";
 import { generateReconciliationPDF, generateStoreWorkbook } from "./reportGenerator";
 import { registerInquiryRoute } from "./inquiries";
+import { registerSafeRoutes } from "./safe";
 import { submitToGoogleSheets } from "./googleSheets";
 import {
   webhookProblem, slackTokenProblem, sealWebhook, sealDmLink, sealSlackToken, sendTest, sendTestDirect,
   notifyCloseSubmitted, notifyApproved, notifyDepositOff, notifyVoid, inBackground,
 } from "./notifications";
 import { closerTotal, finalDeposit, tmSales } from "@shared/deposit";
+import { pool } from "./db";
 
 const PLATFORM = ["admin"]; // the platform owner (you)
 const COMPANY_LEVEL = ["admin", "owner", "company_admin"];
@@ -87,15 +89,16 @@ function isLockedFor(employee: Employee, rec: ReconciliationWithVendorChecks) {
 function lockFor(employee: Employee, rec: ReconciliationWithVendorChecks) {
   if (!isLockedFor(employee, rec)) return rec;
   const {
-    id, storeId, storeName, companyId, userName, createdAt, submittedAt, isSubmitted,
+    id, storeId, storeName, companyId, userId, userName, createdAt, submittedAt, isSubmitted,
     difference, needsReview, checkMismatchOverride, verificationStatus, vendorChecks, vendorCheckTotal,
     voidStatus, voidRequestedBy, voidLog,
   } = rec;
   return {
-    id, storeId, storeName, companyId, userName, createdAt, submittedAt, isSubmitted,
+    id, storeId, storeName, companyId, userId, userName, createdAt, submittedAt, isSubmitted,
     difference, needsReview, checkMismatchOverride, verificationStatus, vendorChecks, vendorCheckTotal,
     voidStatus, voidRequestedBy, voidLog,
     locked: true,
+    countsLocked: rec.verifyCount2 !== null,
   };
 }
 
@@ -135,6 +138,7 @@ const companyUpdateSchema = z.object({
 export async function registerRoutes(app: Express): Promise<Server> {
   setupAuth(app);
   registerInquiryRoute(app);
+  registerSafeRoutes(app, { company: companyScope, stores: storeScope });
 
   // --- Public: what a company's login page needs for branding ---
 
@@ -169,7 +173,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const created = await storage.createCompany(company);
       if (owner) {
         try {
-          await storage.createEmployee({ ...owner, companyId: created.id, role: "owner", storeIds: [] });
+          await storage.createEmployee({ ...owner, companyId: created.id, role: "owner", storeIds: [], mustChangePin: true });
         } catch (error) {
           await storage.deleteCompany(created.id); // all or nothing
           throw error;
@@ -223,7 +227,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.get("/api/my-stores", isAuthenticated, async (req: any, res) => {
     try {
-      res.json(await storage.getStoresForEmployee(req.employee));
+      // What's kept in the safe is for managers and admins, so it isn't sent here.
+      const mine = await storage.getStoresForEmployee(req.employee);
+      res.json(mine.map(({ safeSettings, ...store }) => store));
     } catch (error: any) {
       res.status(500).json({ error: error.message });
     }
@@ -370,7 +376,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const idProblem = await checkLoginFree([companyId, ...extraCompanyIds], body.loginId);
       if (idProblem) return res.status(400).json({ error: idProblem });
 
-      res.status(201).json(await storage.createEmployee({ ...body, companyId, storeIds, extraCompanyIds }));
+      // Whoever adds them chose this PIN/password, so it is temporary.
+      res.status(201).json(await storage.createEmployee({ ...body, companyId, storeIds, extraCompanyIds, mustChangePin: true }));
     } catch (error: any) {
       res.status(400).json({ error: errorMessage(error) });
     }
@@ -470,7 +477,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
         body.storeIds = target.role === "admin" ? undefined : storeIds;
       }
 
-      res.json(await storage.updateEmployee(target.id, body));
+      // A PIN/password set for someone else is temporary, and ends any sign-in they have open.
+      const reset = body.pin !== undefined && target.id !== actor.id;
+      const updated = await storage.updateEmployee(target.id, {
+        ...body,
+        ...(body.pin !== undefined ? { mustChangePin: reset } : {}),
+      });
+      if (reset) await pool.query(`DELETE FROM sessions WHERE sess->>'employeeId' = $1`, [target.id]);
+      res.json(updated);
     } catch (error: any) {
       res.status(400).json({ error: errorMessage(error) });
     }
@@ -728,14 +742,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const rec = await storage.getReconciliation(parseInt(req.params.id));
       if (!rec) return res.status(404).json({ error: "Reconciliation not found" });
       if (!(await canSeeReconciliation(emp, rec))) return res.status(403).json({ error: "Forbidden" });
-      if (rec.userId === emp.id) return res.status(403).json({ error: "Someone else needs to verify your deposit." });
       if (!rec.isSubmitted) return res.status(400).json({ error: "This deposit hasn't been submitted yet." });
       if (voidBlock(rec)) return res.status(400).json({ error: voidBlock(rec) });
       if (rec.verificationStatus !== "pending") return res.status(400).json({ error: "This deposit was already verified." });
 
       const expected = closerTotal(rec);
       const matches = (n: number) => Math.abs(n - expected) < 0.005;
-      const who = { verifiedBy: emp.id, verifiedByName: emp.name };
+      // Once both counts are locked, whoever adds the reason doesn't replace who counted.
+      const locked = rec.verifyCount2 !== null;
+      const who = locked
+        ? { verifiedBy: rec.verifiedBy!, verifiedByName: rec.verifiedByName! }
+        : { verifiedBy: emp.id, verifiedByName: emp.name };
 
       // The bag can match the closer's count while that count doesn't match TM. Either way of
       // being off goes on to approval, where the figures are shown for the first time.
@@ -747,16 +764,23 @@ export async function registerRoutes(app: Express): Promise<Server> {
           return res.json({ result: "verified", firstCountWasOff: counts.count2 !== undefined });
         }
         const bag = counts.count2 ?? counts.count1;
-        if (!bagMatched) inBackground(notifyDepositOff(rec.id, expected, bag, emp.name, counts.note ?? ""));
+        if (!bagMatched) inBackground(notifyDepositOff(rec.id, expected, bag, who.verifiedByName, counts.note ?? ""));
         return res.json({ result: "approval_needed", bagMatched, record: await storage.getReconciliation(rec.id) });
       };
 
-      if (matches(body.count1)) return await record({ count1: body.count1 }, true);
-      if (body.count2 === undefined) return res.json({ result: "recount_needed" });
-      const counts = { count1: body.count1, count2: body.count2, note: body.note?.trim() };
-      if (matches(body.count2)) return await record(counts, true);
+      const note = body.note?.trim();
+      if (!locked) {
+        if (matches(body.count1)) return await record({ count1: body.count1 }, true);
+        if (body.count2 === undefined) return res.json({ result: "recount_needed" });
+        if (matches(body.count2)) return await record({ count1: body.count1, count2: body.count2, note }, true);
+      }
+      const counts = locked
+        ? { count1: num(rec.verifyCount1), count2: num(rec.verifyCount2), note }
+        : { count1: body.count1, count2: body.count2!, note };
       if (!counts.note) {
-        return res.status(400).json({ error: "Add a note about what you think happened.", code: "NOTE_REQUIRED" });
+        // Still off after two counts: keep them, then show what should be there so a reason can be given.
+        if (!locked) await storage.lockCounts(rec.id, { ...who, ...counts });
+        return res.json({ result: "note_needed", record: await storage.getReconciliation(rec.id) });
       }
       await record(counts, false);
     } catch (error: any) {
@@ -773,7 +797,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const rec = await storage.getReconciliation(parseInt(req.params.id));
       if (!rec) return res.status(404).json({ error: "Reconciliation not found" });
       if (!(await canSeeReconciliation(emp, rec))) return res.status(403).json({ error: "Forbidden" });
-      if (rec.userId === emp.id) return res.status(403).json({ error: "Someone else needs to approve your deposit." });
       if (!rec.isSubmitted) return res.status(400).json({ error: "This deposit hasn't been submitted yet." });
       if (voidBlock(rec)) return res.status(400).json({ error: voidBlock(rec) });
       if (rec.verificationStatus === "pending") return res.status(400).json({ error: "Count the deposit bag first." });
@@ -950,6 +973,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         owner: owner ? { name: owner.name, email: owner.email, active: owner.active } : null,
         settings: publicSettings(await storage.getNotificationSettings(companyId)),
         recipients: (await storage.getNotificationDestinations(companyId)).map(publicDestination),
+        managersByStore: stores.map((s, i) => ({ store: s.name, managers: managers[i] })),
         // Stores whose manager messages would reach nobody.
         storesWithoutManagerEmail: stores.filter((_, i) => !managers[i].some((m) => m.email)).map((s) => s.name),
       });

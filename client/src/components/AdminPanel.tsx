@@ -16,10 +16,12 @@ import { credentialProblem, isCompanyLevel } from "@shared/roles";
 import EmployeesTab from "./admin/EmployeesTab";
 import StoresTab from "./admin/StoresTab";
 import ReportsTab from "./admin/ReportsTab";
+import SafeTab, { safeKey, type SafeStore } from "./admin/SafeTab";
 import CompanyTab from "./admin/CompanyTab";
 import NotificationsTab from "./admin/NotificationsTab";
 import ReviewTab, { reviewKey } from "./admin/ReviewTab";
 import LoginLinkButtons from "./admin/LoginLinkButtons";
+import Inquiries from "./admin/Inquiries";
 import { type Company, cleanError, loginLink } from "./admin/shared";
 
 // The platform owner (you) first picks which company to work on, then digs in.
@@ -159,7 +161,7 @@ function CompanyPicker({ onPick }: { onPick: (c: Company) => void }) {
                     onChange={(e) => setOwner({ ...owner, loginId: e.target.value.replace(/\D/g, "") })} data-testid="input-owner-id" />
                 </div>
                 <div className="space-y-2">
-                  <Label htmlFor="owner-password">Password (12+ characters)</Label>
+                  <Label htmlFor="owner-password">Temporary password (12+ characters)</Label>
                   <Input id="owner-password" type="password" autoComplete="new-password" maxLength={72} value={owner.pin}
                     onChange={(e) => setOwner({ ...owner, pin: e.target.value })} data-testid="input-owner-password" />
                 </div>
@@ -200,6 +202,8 @@ function CompanyWorkspace({ company, backToList, startOnReview }: { company: Com
 
   const { data: pending = [] } = useQuery<unknown[]>({ queryKey: [reviewKey(companyId)] });
   const [tab, setTab] = useState(isOwner && !startOnReview ? "employees" : "review");
+  const { data: safes = [] } = useQuery<SafeStore[]>({ queryKey: [safeKey(companyId)] });
+  const safesDue = safes.filter((s) => s.due).length;
 
   return (
     <div className="space-y-6">
@@ -225,6 +229,10 @@ function CompanyWorkspace({ company, backToList, startOnReview }: { company: Com
             Morning Review
             {pending.length > 0 && <Badge className="ml-2" variant="destructive">{pending.length}</Badge>}
           </TabsTrigger>
+          <TabsTrigger value="safe" data-testid="tab-safe">
+            Safe
+            {safesDue > 0 && <Badge className="ml-2 bg-amber-500 hover:bg-amber-500">{safesDue} due</Badge>}
+          </TabsTrigger>
           <TabsTrigger value="employees" data-testid="tab-employees">Employees</TabsTrigger>
           <TabsTrigger value="stores" data-testid="tab-stores">Stores</TabsTrigger>
           <TabsTrigger value="reports" data-testid="tab-reports">Reports</TabsTrigger>
@@ -232,6 +240,7 @@ function CompanyWorkspace({ company, backToList, startOnReview }: { company: Com
           {canSeeCompanyTab && <TabsTrigger value="company" data-testid="tab-company">Company</TabsTrigger>}
         </TabsList>
         <TabsContent value="review"><ReviewTab companyId={companyId} /></TabsContent>
+        <TabsContent value="safe"><SafeTab companyId={companyId} /></TabsContent>
         <TabsContent value="employees"><EmployeesTab companyId={companyId} /></TabsContent>
         <TabsContent value="stores"><StoresTab companyId={companyId} /></TabsContent>
         <TabsContent value="reports"><ReportsTab companyId={companyId} companyName={isOwner ? company.name : undefined} /></TabsContent>
@@ -255,7 +264,12 @@ export default function AdminPanel() {
     const picked = companies.find((c) => (pickedId !== null ? c.id === pickedId : c.slug === linkSlug));
     return picked
       ? <CompanyWorkspace key={picked.id} company={picked} startOnReview={picked.slug === linkSlug} backToList={() => { setPickedId(null); setLinkSlug(null); }} />
-      : <CompanyPicker onPick={(c) => { setLinkSlug(null); setPickedId(c.id); }} />;
+      : (
+        <div className="space-y-6">
+          <CompanyPicker onPick={(c) => { setLinkSlug(null); setPickedId(c.id); }} />
+          <Inquiries />
+        </div>
+      );
   }
 
   if (isLoading) return <p className="text-muted-foreground">Loading...</p>;

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { apiRequest, queryClient } from "@/lib/queryClient";
+import { useAuth } from "@/hooks/useAuth";
 import { useToast } from "@/hooks/use-toast";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -12,14 +13,15 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { CheckCircle2, ClipboardCheck, Truck } from "lucide-react";
 import NumericField from "@/components/NumericField";
 import ApprovalForm from "./ApprovalForm";
+import BagBreakdown from "./BagBreakdown";
 import VoidControls, { VoidHistory } from "./VoidControls";
 import { type ReconciliationRow, cleanError, money, withCompany } from "./shared";
-import { closerTotal } from "@shared/deposit";
+import { closerTotal, selfChecked } from "@shared/deposit";
 
 type Stage = "first" | "recount" | "note" | "approve" | "done";
 
 interface VerifyResult {
-  result: "verified" | "recount_needed" | "approval_needed" | "approved";
+  result: "verified" | "recount_needed" | "note_needed" | "approval_needed" | "approved";
   bagMatched?: boolean;
   record?: ReconciliationRow;
 }
@@ -30,6 +32,7 @@ export function reviewKey(companyId: number | null) {
 
 export default function ReviewTab({ companyId }: { companyId: number | null }) {
   const { toast } = useToast();
+  const { user } = useAuth();
   const key = reviewKey(companyId);
   const { data: rows = [], isLoading } = useQuery<ReconciliationRow[]>({ queryKey: [key] });
 
@@ -39,23 +42,29 @@ export default function ReviewTab({ companyId }: { companyId: number | null }) {
   const [count2, setCount2] = useState(0);
   const [note, setNote] = useState("");
   const [result, setResult] = useState<VerifyResult | null>(null);
+  // Both counts were off: the deposit with its figures, so a reason can be given
+  const [offRecord, setOffRecord] = useState<ReconciliationRow | null>(null);
   // Once counted, the full figures are shown so the deposit can be approved
   const [approval, setApproval] = useState<{ record: ReconciliationRow; bag: number; bagMatched: boolean } | null>(null);
 
   const open = (r: ReconciliationRow) => {
     setTarget(r);
+    setOffRecord(null);
+    const needsReason = r.verificationStatus === "pending" && (!!r.countsLocked || r.verifyCount2 != null);
     if (r.verificationStatus === "awaiting_approval") {
       const bag = Number(r.verifyCount2 ?? r.verifyCount1) || 0;
       setApproval({ record: r, bag, bagMatched: Math.abs(bag - closerTotal(r)) < 0.005 });
       setStage("approve");
     } else {
       setApproval(null);
-      setStage("first");
+      setStage(needsReason ? "note" : "first");
     }
     setCount1(0);
     setCount2(0);
     setNote("");
     setResult(null);
+    // Counted earlier but closed without a reason: fetch the figures again. The saved counts are used.
+    if (needsReason) verifyMutation.mutate({ id: r.id, body: { count1: 0 } });
   };
 
   const close = () => {
@@ -67,36 +76,38 @@ export default function ReviewTab({ companyId }: { companyId: number | null }) {
   };
 
   const verifyMutation = useMutation({
-    mutationFn: async () => {
-      if (!target) throw new Error("Nothing selected");
-      const body: Record<string, unknown> = { count1 };
-      if (stage !== "first") body.count2 = count2;
-      if (stage === "note") body.note = note;
-      return (await (await apiRequest("POST", `/api/reconciliations/${target.id}/verify`, body)).json()) as VerifyResult;
-    },
+    mutationFn: async ({ id, body }: { id: number; body: Record<string, unknown> }) =>
+      (await (await apiRequest("POST", `/api/reconciliations/${id}/verify`, body)).json()) as VerifyResult,
     onSuccess: (r) => {
       if (r.result === "recount_needed") {
         setStage("recount");
         return;
       }
+      if (r.result === "note_needed" && r.record) {
+        setOffRecord(r.record);
+        setStage("note");
+        return;
+      }
       if (r.result === "approval_needed" && r.record) {
-        setApproval({ record: r.record, bag: stage === "first" ? count1 : count2, bagMatched: !!r.bagMatched });
+        const bag = Number(r.record.verifyCount2 ?? r.record.verifyCount1) || 0;
+        setApproval({ record: r.record, bag, bagMatched: !!r.bagMatched });
         setStage("approve");
         return;
       }
       setResult(r);
       setStage("done");
     },
-    onError: (error: Error) => {
-      const msg = cleanError(error);
-      // The server asks for an explanation when the second count is still off.
-      if (stage === "recount" && error.message.includes("NOTE_REQUIRED")) {
-        setStage("note");
-        return;
-      }
-      toast({ title: "Couldn't verify", description: msg, variant: "destructive" });
-    },
+    onError: (error: Error) => toast({ title: "Couldn't verify", description: cleanError(error), variant: "destructive" }),
   });
+
+  const submit = () => {
+    if (!target || stage === "done" || verifyMutation.isPending) return;
+    if (stage === "note" && !note.trim()) return;
+    const body: Record<string, unknown> = { count1 };
+    if (stage !== "first") body.count2 = count2;
+    if (stage === "note") body.note = note;
+    verifyMutation.mutate({ id: target.id, body });
+  };
 
   return (
     <Card>
@@ -129,6 +140,10 @@ export default function ReviewTab({ companyId }: { companyId: number | null }) {
                 <div className="text-sm text-muted-foreground">Submitted by {r.userName}</div>
                 <div className="flex flex-wrap gap-2 pt-1">
                   {r.voidStatus === "requested" && <Badge variant="destructive">Void requested</Badge>}
+                  {r.verificationStatus === "pending" && (r.countsLocked || r.verifyCount2 != null) && (
+                    <Badge className="bg-amber-500 hover:bg-amber-500">Counted, needs a reason</Badge>
+                  )}
+                  {selfChecked(r) && <Badge variant="outline">{selfChecked(r)}</Badge>}
                   {r.verificationStatus === "awaiting_approval" && (
                     <Badge className="bg-amber-500 hover:bg-amber-500">Counted, needs approval</Badge>
                   )}
@@ -170,7 +185,7 @@ export default function ReviewTab({ companyId }: { companyId: number | null }) {
             <DialogDescription>
               {stage === "first" && "Count everything in the deposit bag (cash, checks, and vendor checks) and enter the total."}
               {stage === "recount" && "That doesn't match what was submitted. Please count the bag again and enter the new total."}
-              {stage === "note" && "It still doesn't match. Add a short note about what you found."}
+              {stage === "note" && "It still doesn't match. Both counts are saved. Here is what should be in the bag: check it against what you have, then write what you found."}
               {stage === "approve" &&
                 (approval?.bagMatched
                   ? "The bag matches what was submitted, but that doesn't match TM."
@@ -193,9 +208,14 @@ export default function ReviewTab({ companyId }: { companyId: number | null }) {
             className="space-y-4"
             onSubmit={(e) => {
               e.preventDefault();
-              if (stage !== "done" && !verifyMutation.isPending && !(stage === "note" && !note.trim())) verifyMutation.mutate();
+              submit();
             }}
           >
+          {stage === "first" && target?.userId === user?.id && !!user && (
+            <p className="text-sm text-muted-foreground">
+              You closed this one. You can verify it, and it will be marked as checked by the same person.
+            </p>
+          )}
           {stage === "first" && (
             <div className="space-y-2">
               <Label htmlFor="bag1">Total in the bag ($)</Label>
@@ -208,9 +228,11 @@ export default function ReviewTab({ companyId }: { companyId: number | null }) {
               <NumericField id="bag2" autoFocus value={count2} onValueChange={setCount2} data-testid="input-bag-recount" />
             </div>
           )}
+          {stage === "note" && !offRecord && <p className="text-sm text-muted-foreground">Loading...</p>}
+          {stage === "note" && offRecord && <BagBreakdown record={offRecord} />}
           {stage === "note" && (
             <div className="space-y-2">
-              <Label htmlFor="bag-note">Note</Label>
+              <Label htmlFor="bag-note">Why is it off?</Label>
               <Textarea id="bag-note" value={note} onChange={(e) => setNote(e.target.value)} data-testid="input-verify-note" />
             </div>
           )}

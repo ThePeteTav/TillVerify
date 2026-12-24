@@ -109,6 +109,7 @@ export async function describeUser(rawEmployee: Employee, activeId?: number) {
     name: employee.name,
     role: employee.role,
     twoFactorEnabled: employee.totpEnabled,
+    mustChangePin: employee.mustChangePin,
     companyId: employee.companyId,
     company: company ? publicCompany(company) : null,
     companies: accessible.length > 1 ? accessible.map(publicCompany) : [],
@@ -201,6 +202,10 @@ export function setupAuth(app: Express) {
       res.status(401).json({ message: "Unauthorized" });
       return null;
     }
+    if (employee.mustChangePin) {
+      res.status(403).json({ message: "Choose your own PIN/password first.", code: "CHANGE_PIN" });
+      return null;
+    }
     if (!MAY_USE_PASSWORD.includes(employee.role)) {
       res.status(403).json({ message: "Two-step login is for admin accounts." });
       return null;
@@ -266,7 +271,8 @@ export function setupAuth(app: Express) {
     }
   });
 
-  // Change your own PIN or password (you must know the current one).
+  // Change your own PIN or password. You must know the current one, except right after signing
+  // in with a temporary one.
   app.post("/api/auth/change-credential", failedChangeLimiter, async (req: any, res) => {
     try {
       if (!req.session.employeeId) return res.status(401).json({ message: "Unauthorized" });
@@ -274,17 +280,20 @@ export function setupAuth(app: Express) {
       if (!employee || !employee.active) return res.status(401).json({ message: "Unauthorized" });
 
       const { current, next } = req.body ?? {};
-      if (typeof current !== "string" || typeof next !== "string" || current.length > 200) {
+      const temporary = employee.mustChangePin;
+      if (typeof next !== "string" || (!temporary && (typeof current !== "string" || current.length > 200))) {
         return res.status(400).json({ message: "Enter your current PIN/password and the new one." });
       }
-      const ok = await storage.verifyLogin(employee.companyId, employee.loginId, current);
-      if (!ok) return res.status(401).json({ message: "Your current PIN/password is incorrect." });
+      if (!temporary && !(await storage.verifyLogin(employee.companyId, employee.loginId, current))) {
+        return res.status(401).json({ message: "Your current PIN/password is incorrect." });
+      }
 
       const problem = credentialProblem(employee.role, next);
       if (problem) return res.status(400).json({ message: problem });
-      if (next === current) return res.status(400).json({ message: "The new one must be different from the current one." });
+      const unchanged = temporary ? !!(await storage.verifyLogin(employee.companyId, employee.loginId, next)) : next === current;
+      if (unchanged) return res.status(400).json({ message: "The new one must be different from the current one." });
 
-      await storage.updateEmployee(employee.id, { pin: next });
+      await storage.updateEmployee(employee.id, { pin: next, mustChangePin: false });
       // Sign out every other device that was using this account.
       await pool.query(`DELETE FROM sessions WHERE sess->>'employeeId' = $1 AND sid <> $2`, [employee.id, req.sessionID]);
       res.json({ ok: true });
@@ -338,6 +347,10 @@ export const isAuthenticated: RequestHandler = async (req: any, res, next) => {
   const employee = await storage.getEmployee(req.session.employeeId);
   if (!employee || !employee.active) {
     return res.status(401).json({ message: "Unauthorized" });
+  }
+  // Signed in with a temporary PIN/password: nothing else works until they choose their own.
+  if (employee.mustChangePin) {
+    return res.status(403).json({ message: "Choose your own PIN/password first.", code: "CHANGE_PIN" });
   }
   // A company Owner can change everything in the company, so two-step login comes first.
   if (employee.role === "owner" && !employee.totpEnabled) {

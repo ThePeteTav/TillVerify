@@ -114,6 +114,8 @@ export default function EmployeesTab({ companyId }: { companyId: number | null }
 
   const editingSelf = editing?.id === user?.id;
   const editingOwner = editing?.role === "admin";
+  // A PIN/password chosen for someone else is temporary.
+  const temporary = !editingSelf;
   // Admins may use a password instead of a PIN, a company Owner must, everyone else uses a PIN.
   const passwordAllowed = MAY_USE_PASSWORD.includes(form.role);
   const passwordRequired = form.role === "owner";
@@ -175,7 +177,10 @@ export default function EmployeesTab({ companyId }: { companyId: number | null }
                         </span>
                       : e.stores.map((s) => s.name).join(", ") || <span className="text-destructive">None</span>}
                   </TableCell>
-                  <TableCell>{e.active ? "Active" : <span className="text-muted-foreground">Inactive</span>}</TableCell>
+                  <TableCell>
+                    {e.active ? "Active" : <span className="text-muted-foreground">Inactive</span>}
+                    {e.active && e.mustChangePin && <div className="text-xs text-muted-foreground">Temporary PIN/password</div>}
+                  </TableCell>
                   <TableCell className="text-right space-x-1">
                     {canChange(e) && (
                       <Button variant="ghost" size="icon" onClick={() => startEdit(e)} data-testid={`button-edit-employee-${e.loginId}`}>
@@ -223,8 +228,8 @@ export default function EmployeesTab({ companyId }: { companyId: number | null }
               </div>
               <div className="space-y-2">
                 <Label htmlFor="emp-pin">
-                  {editing ? "New " : ""}
-                  {passwordRequired ? "Password" : passwordAllowed ? "PIN or password" : "PIN (4-5 digits)"}
+                  {temporary ? (editing ? "New temporary " : "Temporary ") : "New "}
+                  {passwordRequired ? (temporary ? "password" : "Password") : passwordAllowed ? "PIN or password" : "PIN (4-5 digits)"}
                   {editing && !becomingOwner ? " (leave blank to keep)" : ""}
                 </Label>
                 <Input
@@ -241,6 +246,9 @@ export default function EmployeesTab({ companyId }: { companyId: number | null }
                   <p className="text-xs text-muted-foreground">
                     {passwordRequired ? "12 or more characters." : "A 4-5 digit PIN, or a password of 12+ characters (safer)."}
                   </p>
+                )}
+                {temporary && (
+                  <p className="text-xs text-muted-foreground">They choose their own the first time they sign in.</p>
                 )}
               </div>
             </div>

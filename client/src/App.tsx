@@ -17,6 +17,7 @@ import Dashboard from "@/pages/Dashboard";
 import NotFound from "@/pages/not-found";
 import AdminPanel from "@/components/AdminPanel";
 import ChangeCredentialDialog from "@/components/ChangeCredentialDialog";
+import ChooseCredential from "@/components/ChooseCredential";
 import CompanySwitcher from "@/components/CompanySwitcher";
 import ReviewLink from "@/components/ReviewLink";
 import TwoFactorSettings from "@/components/TwoFactorSettings";
@@ -69,8 +70,7 @@ function OwnerSetup() {
       <div className="w-full max-w-md border rounded-lg bg-card p-6 space-y-4" data-testid="owner-two-step">
         <h1 className="text-xl font-bold">One more step</h1>
         <p className="text-sm text-muted-foreground">
-          As the Owner, turn on two-step login before you continue. If someone else chose your password, change it under
-          Security once you're in.
+          As the Owner, turn on two-step login before you continue.
         </p>
         <TwoFactorSettings refreshOnSaved />
         <Button variant="outline" onClick={logout}>
@@ -117,6 +117,7 @@ function Router() {
     );
   }
 
+  if (user?.mustChangePin) return <ChooseCredential />;
   if (user?.role === "owner" && !user.twoFactorEnabled) return <OwnerSetup />;
 
   const isOwner = user?.role === "admin";

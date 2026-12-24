@@ -30,6 +30,7 @@ export interface EmployeeRow {
   role: Role;
   active: boolean;
   totpEnabled: boolean;
+  mustChangePin: boolean;
   companyId: number | null;
   companyName: string | null; // the company they belong to
   stores: { id: number; name: string }[];
@@ -50,6 +51,9 @@ export interface ReconciliationRow {
   storeId: number | null;
   storeName: string | null;
   companyId: number | null;
+  userId?: string;
+  verifiedBy?: string | null;
+  approvedBy?: string | null;
   userName: string;
   createdAt: string;
   submittedAt: string | null;
@@ -103,6 +107,8 @@ export interface ReconciliationRow {
   voidLog: VoidEntry[];
   /** Set for managers until the deposit is verified; the money fields are then left out. */
   locked?: boolean;
+  /** Both bag counts were off and are saved; only the reason is still missing. */
+  countsLocked?: boolean;
 }
 
 export const ROLE_LABELS: Record<Role, string> = {

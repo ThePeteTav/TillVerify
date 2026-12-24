@@ -55,6 +55,7 @@ interface Notifications {
   settings: Settings;
   recipients: Recipient[];
   storesWithoutManagerEmail: string[];
+  managersByStore: { store: string; managers: { name: string; email: string | null }[] }[];
 }
 
 const KIND_LABEL: Record<Kind, string> = { person: "Person", teams: "Teams channel", slack: "Slack channel" };
@@ -355,6 +356,21 @@ export default function NotificationsTab({ companyId }: { companyId: number | nu
                 ))}
               </tbody>
             </table>
+          </div>
+          <div className="rounded-md border p-3 text-sm space-y-1" data-testid="manager-list">
+            <p className="font-medium">Who "Store managers" means right now</p>
+            {(data.managersByStore ?? []).map((s) => (
+              <p key={s.store}>
+                {s.store}:{" "}
+                {s.managers.length
+                  ? s.managers.map((m) => `${m.name} (${m.email ?? "no work email"})`).join(", ")
+                  : "nobody"}
+              </p>
+            ))}
+            <p className="text-muted-foreground">
+              These are the active employees with the Manager role at each store. Anyone else who gets a message is in one of
+              the other columns.
+            </p>
           </div>
           {managersTicked && storesWithoutManagerEmail.length > 0 && (
             <p className="text-sm text-destructive" data-testid="warning-no-manager-email">
