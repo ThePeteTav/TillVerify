@@ -145,7 +145,7 @@ export const notificationSettings = pgTable("notification_settings", {
   overdueTime: varchar("overdue_time").notNull().default("17:00"),
   closeByTime: varchar("close_by_time").notNull().default("20:00"),
   managerEvents: jsonb("manager_events").$type<string[]>().notNull()
-    .default(sql`'["verify_needed","count_off","reminder","deposit_off"]'::jsonb`),
+    .default(sql`'["verify_needed","count_off","reminder","deposit_off","safe_due"]'::jsonb`),
   templates: jsonb("templates").$type<MessageTemplates>().notNull().default(sql`'{}'::jsonb`), // missing = default wording
   dmLastSentAt: timestamp("dm_last_sent_at"),
   dmLastError: text("dm_last_error"),

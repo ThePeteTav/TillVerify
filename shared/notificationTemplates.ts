@@ -2,7 +2,7 @@
 // Notifications screen to edit and preview them. No dependencies, so both can import it.
 
 export const NOTIFICATION_EVENTS = [
-  "verify_needed", "count_off", "reminder", "overdue", "deposit_off", "verified", "vendor_check", "no_close",
+  "verify_needed", "count_off", "reminder", "overdue", "deposit_off", "verified", "vendor_check", "no_close", "safe_due", "safe_overdue",
 ] as const;
 export type NotificationEvent = (typeof NOTIFICATION_EVENTS)[number];
 
@@ -24,12 +24,14 @@ export const EVENT_INFO: Record<NotificationEvent, { label: string; help: string
   verified: { label: "Deposit approved", help: "The count matched, or an off deposit was approved.", button: null },
   vendor_check: { label: "Vendor check in deposit", help: "Sent once the deposit is approved, with the amounts. No verify button.", button: null },
   no_close: { label: "No close submitted", help: "An open day with no close by the expected time.", button: null },
+  safe_due: { label: "Safe count due today", help: "On the store's counting day, at the reminder time.", button: "Count the safe" },
+  safe_overdue: { label: "Safe still not counted", help: "Two open days after the counting day, at the end-of-day time.", button: "Open TillVerify" },
 };
 
 export const FIELD_HELP: Record<string, { label: string; sample: string }> = {
   store: { label: "Store name", sample: "Andover" },
   employee: { label: "Who closed", sample: "Andy D" },
-  date: { label: "Date of the close", sample: "12/22/2026" },
+  date: { label: "Date of the close or count", sample: "12/22/2026" },
   short_over: { label: "Short or over amount", sample: "SHORT by $10.00" },
   check_warning: { label: "Warning if a check total was overridden", sample: "Check sales didn't match the checks entered (submitted anyway)." },
   verifier: { label: "Who counted the bag", sample: "Sam M" },
@@ -62,6 +64,9 @@ export const EVENT_FIELDS: Record<NotificationEvent, string[]> = {
     "vendor_list", "vendor_total", "difference_line", "total_deposit",
   ],
   no_close: ["store", "date"],
+  // No amounts, so the count stays blind.
+  safe_due: ["store", "date"],
+  safe_overdue: ["store", "date"],
 };
 
 export const DEFAULT_TEMPLATES: Record<NotificationEvent, MessageTemplate> = {
@@ -82,6 +87,8 @@ export const DEFAULT_TEMPLATES: Record<NotificationEvent, MessageTemplate> = {
     body: "Deposit date: {date}\nClosed by: {employee}\nTM cash: {tm_cash}\nTM checks: {tm_checks}\n{cash_out_line}\nTM subtotal: {tm_subtotal}\nVendor checks:\n{vendor_list}\nVendor check total: {vendor_total}\n{difference_line}\nTOTAL DEPOSIT: {total_deposit}",
   },
   no_close: { title: "TillVerify | {store}: no close submitted", body: "Nobody has submitted a close for {date}." },
+  safe_due: { title: "TillVerify | {store}: count the safe today", body: "The safe is due to be counted today ({date})." },
+  safe_overdue: { title: "TillVerify | {store}: safe NOT counted", body: "The safe was due to be counted on {date} and still hasn't been." },
 };
 
 const PLACEHOLDER = /\{([a-z_]+)\}/g;

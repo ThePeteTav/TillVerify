@@ -78,6 +78,13 @@
       "when": 1798072032526,
       "tag": "0010_safe_counts",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1798073963084,
+      "tag": "0011_safe_reminders",
+      "breakpoints": true
     }
   ]
 }

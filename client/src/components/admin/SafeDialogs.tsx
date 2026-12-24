@@ -8,7 +8,10 @@ import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import NumericField from "@/components/NumericField";
-import { SAFE_DENOMS, emptyMix, mixTotal, countedTotal, suggestOrder, type SafeKey, type SafeMix } from "@shared/safe";
+import {
+  SAFE_DENOMS, BIG_BILLS, emptyMix, mixTotal, bigTotal, countedTotal, suggestOrder,
+  type BigKey, type SafeKey, type SafeMix,
+} from "@shared/safe";
 import { DAYS, type SafeStore } from "./SafeTab";
 import { cleanError, money } from "./shared";
 
@@ -79,11 +82,13 @@ export function SafeNoteDialog({ countId, onClose }: { countId: number; onClose:
 
 export function SafeCountDialog({ store, onClose }: { store: SafeStore; onClose: () => void }) {
   const [mix, setMix] = useState<SafeMix>(emptyMix);
+  const [big, setBig] = useState<Record<BigKey, number>>({ hundreds: 0, fifties: 0 });
   const [loose, setLoose] = useState(0);
   const [saved, setSaved] = useState<{ id: number; total: string; expected: string } | null>(null);
+  const counted = { ...mix, ...big, loose };
   const save = useMutation({
     mutationFn: async () =>
-      (await apiRequest("POST", `/api/safe/${store.storeId}/counts`, { counts: { ...mix, loose } })).json(),
+      (await apiRequest("POST", `/api/safe/${store.storeId}/counts`, { counts: counted })).json(),
     onSuccess: setSaved,
     onError: useFail("Couldn't save the count"),
   });
@@ -94,6 +99,15 @@ export function SafeCountDialog({ store, onClose }: { store: SafeStore; onClose:
       description={saved ? "Your count is saved." : "Enter how many of each are in the safe. You'll see how it compares after you save."}>
       {!saved ? (
         <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); if (!save.isPending) save.mutate(); }}>
+          <div className="grid grid-cols-2 gap-3">
+            {BIG_BILLS.map((d) => (
+              <div key={d.key} className="space-y-1">
+                <Label htmlFor={`count-${d.key}`}>{d.label}</Label>
+                <NumericField id={`count-${d.key}`} integer value={big[d.key]} data-testid={`count-${d.key}`}
+                  onValueChange={(v) => setBig({ ...big, [d.key]: v })} />
+              </div>
+            ))}
+          </div>
           <MixFields mix={mix} onChange={setMix} prefix="count" />
           <div className="space-y-1">
             <Label htmlFor="count-loose">Loose coins, in dollars</Label>
@@ -101,7 +115,7 @@ export function SafeCountDialog({ store, onClose }: { store: SafeStore; onClose:
           </div>
           <DialogFooter>
             <Button type="button" variant="outline" onClick={onClose}>Cancel</Button>
-            <Button type="submit" disabled={save.isPending || countedTotal({ ...mix, loose }) === 0} data-testid="button-save-count">
+            <Button type="submit" disabled={save.isPending || countedTotal(counted) === 0} data-testid="button-save-count">
               {save.isPending ? "Saving..." : "Save count"}
             </Button>
           </DialogFooter>
@@ -173,7 +187,7 @@ export function SafeSetupDialog({ store, onClose }: { store: SafeStore; onClose:
 }
 
 // A plain sheet to take to the bank, built with text only so names can't inject anything.
-function printOrder(storeName: string, rows: { label: string; count: number; value: number }[], total: number) {
+function printOrder(storeName: string, rows: { label: string; count: number; value: number }[], total: number, bringing: string) {
   const sheet = window.open("", "_blank");
   if (!sheet) return false;
   const doc = sheet.document;
@@ -189,6 +203,7 @@ function printOrder(storeName: string, rows: { label: string; count: number; val
   doc.body.setAttribute("style", "font-family: Arial, sans-serif; margin: 32px; color: #000");
   add(doc.body, "h1", "Change order", "margin: 0 0 4px; font-size: 24px");
   add(doc.body, "p", `${storeName} - ${today.toLocaleDateString()}`, "margin: 0 0 20px");
+  add(doc.body, "p", bringing, "margin: 0 0 12px; font-weight: 700");
   const table = add(doc.body, "table", "", "border-collapse: collapse; width: 100%; max-width: 520px");
   const line = (cells: string[], bold = false) => {
     const tr = add(table, "tr");
@@ -212,9 +227,13 @@ export function ChangeOrderDialog({ store, onClose }: { store: SafeStore; onClos
   const latest = store.counts[0];
   const have = latest.counts;
   const target = store.settings.mix;
-  const [amount, setAmount] = useState(0);
-  const [order, setOrder] = useState<SafeMix>(emptyMix);
+  // The $50s and $100s in the last count are what goes to the bank, so start with those.
+  const big = bigTotal(have);
+  const [amount, setAmount] = useState(big);
+  const [order, setOrder] = useState<SafeMix>(() => suggestOrder(have, target, big).order);
   const total = mixTotal(order);
+  const bigList = BIG_BILLS.filter((d) => have[d.key]).map((d) => `${have[d.key]} x $${d.value}`).join(", ");
+  const bringing = `Bringing to the bank: ${money(amount)}${big && amount === big ? ` (${bigList})` : ""}`;
   const gap = Math.round((amount - total) * 100) / 100;
   const rows = SAFE_DENOMS.filter((d) => order[d.key] > 0).map((d) => ({ label: d.label, count: order[d.key], value: d.value }));
 
@@ -231,6 +250,11 @@ export function ChangeOrderDialog({ store, onClose }: { store: SafeStore; onClos
         <div className="space-y-1">
           <Label htmlFor="order-amount">How much are you taking to the bank? ($)</Label>
           <NumericField id="order-amount" autoFocus value={amount} onValueChange={changeAmount} data-testid="input-order-amount" />
+          {big > 0 && (
+            <p className="text-sm text-muted-foreground" data-testid="order-big-bills">
+              That count had {money(big)} in large bills ({bigList}).
+            </p>
+          )}
         </div>
         <table className="w-full text-sm">
           <thead>
@@ -244,7 +268,7 @@ export function ChangeOrderDialog({ store, onClose }: { store: SafeStore; onClos
             {SAFE_DENOMS.map((d) => (
               <tr key={d.key} className="border-b">
                 <td className="py-1">{d.label}</td>
-                <td className="py-1 text-right text-muted-foreground">{have[d.key]} / {target[d.key]}</td>
+                <td className="py-1 text-right text-muted-foreground">{have[d.key] || 0} / {target[d.key]}</td>
                 <td className="py-1 text-right">
                   <NumericField integer className="h-8 w-20 ml-auto text-right" aria-label={`Order: ${d.label}`}
                     value={order[d.key]} onValueChange={(v) => changeCount(d.key, v)} data-testid={`order-${d.key}`} />
@@ -262,7 +286,7 @@ export function ChangeOrderDialog({ store, onClose }: { store: SafeStore; onClos
           <Button variant="outline" onClick={onClose}>Close</Button>
           <Button disabled={!rows.length} data-testid="button-print-order"
             onClick={() => {
-              if (!printOrder(store.name, rows, total)) {
+              if (!printOrder(store.name, rows, total, bringing)) {
                 toast({ title: "Couldn't open the print page", description: "Allow pop-ups for this site and try again.", variant: "destructive" });
               }
             }}>

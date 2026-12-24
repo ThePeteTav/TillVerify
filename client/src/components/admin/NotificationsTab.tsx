@@ -409,7 +409,7 @@ export default function NotificationsTab({ companyId }: { companyId: number | nu
         <CardHeader>
           <CardTitle>Timing</CardTitle>
           <p className="text-sm text-muted-foreground">
-            Reminders go out on the store's next open day. Set each store's open days on the Stores tab. Holidays aren't
+            Deposit reminders go out on the store's next open day. Safe messages use the same two times. Set each store's open days on the Stores tab. Holidays aren't
             skipped.
           </p>
         </CardHeader>

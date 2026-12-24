@@ -1,5 +1,14 @@
-// The change fund kept in a store's safe: rolled coin and bills, nothing over a $20.
+// The change fund kept in a store's safe: rolled coin and bills of $20 or less. $50s and $100s
+// land there when they are broken down, and stay until they go to the bank.
 // Shared by the server and the screens. No dependencies.
+
+/** Counted toward the total, but never part of what the safe should hold or what gets ordered. */
+export const BIG_BILLS = [
+  { key: "hundreds", label: "$100 bills", value: 100 },
+  { key: "fifties", label: "$50 bills", value: 50 },
+] as const;
+
+export type BigKey = (typeof BIG_BILLS)[number]["key"];
 
 export const SAFE_DENOMS = [
   { key: "twenties", label: "$20 bills", value: 20, unit: "bills" },
@@ -16,7 +25,7 @@ export type SafeKey = (typeof SAFE_DENOMS)[number]["key"];
 /** How many bills or rolls of each. */
 export type SafeMix = Record<SafeKey, number>;
 /** What was found in the safe: bills and rolls, plus the dollar value of any loose coins. */
-export type SafeCounted = SafeMix & { loose: number };
+export type SafeCounted = SafeMix & Partial<Record<BigKey, number>> & { loose: number };
 
 export interface SafeSettings {
   amount: number; // what the safe should hold
@@ -39,7 +48,11 @@ export const emptyMix = (): SafeMix =>
 export const mixTotal = (mix: SafeMix): number =>
   SAFE_DENOMS.reduce((sum, d) => sum + cents((mix[d.key] || 0) * d.value), 0) / 100;
 
-export const countedTotal = (counted: SafeCounted): number => (cents(mixTotal(counted)) + cents(counted.loose || 0)) / 100;
+export const bigTotal = (counted: SafeCounted): number =>
+  BIG_BILLS.reduce((sum, d) => sum + (counted[d.key] || 0) * d.value, 0);
+
+export const countedTotal = (counted: SafeCounted): number =>
+  (cents(mixTotal(counted)) + cents(bigTotal(counted)) + cents(counted.loose || 0)) / 100;
 
 // Coins run out first at a register, so they win ties.
 const PRIORITY: SafeKey[] = ["quarters", "dimes", "nickels", "ones", "fives", "tens", "twenties", "pennies"];

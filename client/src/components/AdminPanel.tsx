@@ -185,7 +185,7 @@ function CompanyPicker({ onPick }: { onPick: (c: Company) => void }) {
   );
 }
 
-function CompanyWorkspace({ company, backToList, startOnReview }: { company: Company; backToList?: () => void; startOnReview?: boolean }) {
+function CompanyWorkspace({ company, backToList, startTab }: { company: Company; backToList?: () => void; startTab?: "review" | "safe" }) {
   const { user } = useAuth();
   const role = user?.role;
   const isOwner = role === "admin";
@@ -201,7 +201,7 @@ function CompanyWorkspace({ company, backToList, startOnReview }: { company: Com
   }, [isOwner, company.primaryColor]);
 
   const { data: pending = [] } = useQuery<unknown[]>({ queryKey: [reviewKey(companyId)] });
-  const [tab, setTab] = useState(isOwner && !startOnReview ? "employees" : "review");
+  const [tab, setTab] = useState<string>(startTab ?? (isOwner ? "employees" : "review"));
   const { data: safes = [] } = useQuery<SafeStore[]>({ queryKey: [safeKey(companyId)] });
   const safesDue = safes.filter((s) => s.due).length;
 
@@ -255,15 +255,17 @@ export default function AdminPanel() {
   const { user } = useAuth();
   const isOwner = user?.role === "admin";
   const [pickedId, setPickedId] = useState<number | null>(null);
-  // Set when arriving from a "Verify this deposit" link: open that company's Morning Review.
-  const [linkSlug, setLinkSlug] = useState(() => new URLSearchParams(window.location.search).get("review"));
+  // Set when arriving from a link in a message: open that company's Morning Review or Safe.
+  const [params] = useState(() => new URLSearchParams(window.location.search));
+  const linkTab = params.has("safe") ? "safe" : params.has("review") ? "review" : undefined;
+  const [linkSlug, setLinkSlug] = useState(() => (linkTab ? params.get(linkTab) : null));
 
   const { data: companies = [], isLoading } = useQuery<Company[]>({ queryKey: ["/api/companies"] });
 
   if (isOwner) {
     const picked = companies.find((c) => (pickedId !== null ? c.id === pickedId : c.slug === linkSlug));
     return picked
-      ? <CompanyWorkspace key={picked.id} company={picked} startOnReview={picked.slug === linkSlug} backToList={() => { setPickedId(null); setLinkSlug(null); }} />
+      ? <CompanyWorkspace key={picked.id} company={picked} startTab={picked.slug === linkSlug ? linkTab : undefined} backToList={() => { setPickedId(null); setLinkSlug(null); }} />
       : (
         <div className="space-y-6">
           <CompanyPicker onPick={(c) => { setLinkSlug(null); setPickedId(c.id); }} />
@@ -275,5 +277,5 @@ export default function AdminPanel() {
   if (isLoading) return <p className="text-muted-foreground">Loading...</p>;
   const own = companies[0];
   if (!own) return <p className="text-muted-foreground">Your account isn't linked to a company yet.</p>;
-  return <CompanyWorkspace company={own} />;
+  return <CompanyWorkspace company={own} startTab={linkTab} />;
 }

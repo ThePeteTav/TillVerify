@@ -1,0 +1,3 @@
+ALTER TABLE "notification_settings" ALTER COLUMN "manager_events" SET DEFAULT '["verify_needed","count_off","reminder","deposit_off","safe_due"]'::jsonb;--> statement-breakpoint
+-- Companies already set up: store managers get the count-day message too.
+UPDATE "notification_settings" SET "manager_events" = "manager_events" || '["safe_due"]'::jsonb WHERE NOT "manager_events" @> '["safe_due"]'::jsonb;

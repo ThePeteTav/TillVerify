@@ -7,7 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Printer, Settings2, Vault } from "lucide-react";
 import { isCompanyLevel } from "@shared/roles";
-import type { SafeSettings } from "@shared/safe";
+import { bigTotal, type SafeSettings } from "@shared/safe";
 import type { SafeCount } from "@shared/schema";
 import { SafeCountDialog, SafeNoteDialog, SafeSetupDialog, ChangeOrderDialog } from "./SafeDialogs";
 import { money, withCompany } from "./shared";
@@ -85,6 +85,9 @@ export default function SafeTab({ companyId }: { companyId: number | null }) {
                   <span>{new Date(c.createdAt).toLocaleString()}</span>
                   <span className="text-muted-foreground">{c.countedByName}</span>
                   <span>{money(c.total)}</span>
+                  {bigTotal(c.counts) > 0 && (
+                    <span className="text-muted-foreground">({money(bigTotal(c.counts))} in $50s and $100s)</span>
+                  )}
                   {Math.abs(off) < 0.005 ? (
                     <Badge className="bg-green-600 hover:bg-green-600">Matches</Badge>
                   ) : (

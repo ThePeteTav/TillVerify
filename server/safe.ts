@@ -17,7 +17,12 @@ const mixSchema = z.object({
   twenties: pieces, tens: pieces, fives: pieces, ones: pieces,
   quarters: pieces, dimes: pieces, nickels: pieces, pennies: pieces,
 });
-const countSchema = z.object({ counts: mixSchema.extend({ loose: z.coerce.number().min(0).max(10_000) }) });
+const countSchema = z.object({
+  counts: mixSchema.extend({
+    hundreds: pieces.default(0), fifties: pieces.default(0),
+    loose: z.coerce.number().min(0).max(10_000),
+  }),
+});
 const settingsSchema = z.object({
   amount: z.coerce.number().min(0).max(100_000),
   countDay: z.coerce.number().int().min(0).max(6),

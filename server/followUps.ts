@@ -1,8 +1,9 @@
-// Timed messages: reminders for unverified deposits, and stores that never submitted a close.
+// Timed messages: reminders for unverified deposits and uncounted safes, and stores that never submitted a close.
 // The app checks every few minutes; what has already gone out is remembered in the database.
 import { storage } from "./storage";
-import { notifyFollowUp, notifyNoClose } from "./notifications";
+import { notifyFollowUp, notifyNoClose, notifySafeCount } from "./notifications";
 import { businessDay, localTime, minutesOfDay, nextOpenDay, weekday } from "./localTime";
+import { DEFAULT_SAFE } from "@shared/safe";
 
 // A message missed while the app was restarting still goes out; anything older is left alone,
 // so switching this on never floods people with old deposits.
@@ -14,7 +15,7 @@ async function followUpCompany(companyId: number, now: Date) {
   const destinations = await storage.getNotificationDestinations(companyId);
   const wanted = (event: string) =>
     settings.managerEvents.includes(event) || destinations.some((d) => d.enabled && d.events.includes(event));
-  if (!["reminder", "overdue", "no_close"].some(wanted)) return;
+  if (!["reminder", "overdue", "no_close", "safe_due", "safe_overdue"].some(wanted)) return;
 
   const zone = settings.timeZone;
   const local = localTime(now, zone);
@@ -38,6 +39,27 @@ async function followUpCompany(companyId: number, now: Date) {
         if (wanted(event) && isDue(due, clock) && (await storage.claimNotification(`${event}:${rec.id}`))) {
           await notifyFollowUp(event, rec);
         }
+      }
+    }
+  }
+
+  if (wanted("safe_due") || wanted("safe_overdue")) {
+    for (const store of stores) {
+      const { countDay } = store.safeSettings ?? DEFAULT_SAFE;
+      // This week's counting day: today, or the last one before it.
+      const day = local.day - ((weekday(local.day) - countDay + 7) % 7);
+      // A store added after that day's reminder has nothing to answer for yet.
+      if (store.createdAt) {
+        const added = localTime(store.createdAt, zone);
+        if (added.day * DAY_MINUTES + added.minutes >= day * DAY_MINUTES + minutesOfDay(settings.reminderTime)) continue;
+      }
+      const first = nextOpenDay(day, store.openDays);
+      const late = first === null ? null : nextOpenDay(first, store.openDays);
+      for (const [event, on, clock] of [["safe_due", day, settings.reminderTime], ["safe_overdue", late, settings.overdueTime]] as const) {
+        if (on === null || !wanted(event) || !isDue(on, clock)) continue;
+        const [last] = await storage.getSafeCounts(store.id, 1);
+        if (last && businessDay(last.createdAt, zone) >= day) continue;
+        if (await storage.claimNotification(`${event}:${store.id}:${day}`)) await notifySafeCount(event, store, day);
       }
     }
   }

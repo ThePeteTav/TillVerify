@@ -232,7 +232,7 @@ async function broadcast(subject: Subject, choose: Choose, values: Record<string
     if (updated) message.lines.unshift("UPDATED: this replaces the earlier message.");
     return {
       ...message,
-      link: base && label ? { label, url: companyUrl(base, company.slug, "review") } : undefined,
+      link: base && label ? { label, url: companyUrl(base, company.slug, event.startsWith("safe_") ? "safe" : "review") } : undefined,
     };
   };
 
@@ -462,6 +462,12 @@ export async function notifyFollowUp(event: "reminder" | "overdue", rec: Reconci
 export async function notifyNoClose(store: Store, day: number): Promise<void> {
   if (!store.companyId) return;
   await broadcast({ companyId: store.companyId, storeId: store.id, storeName: store.name, day: () => day }, only("no_close"));
+}
+
+/** A store's safe is due to be counted, or is overdue. `day` is the counting day. */
+export async function notifySafeCount(event: "safe_due" | "safe_overdue", store: Store, day: number): Promise<void> {
+  if (!store.companyId) return;
+  await broadcast({ companyId: store.companyId, storeId: store.id, storeName: store.name, day: () => day }, only(event));
 }
 
 /** Runs a notification in the background; a failure is logged and never reaches the person using the app. */

@@ -14,10 +14,10 @@ export function companyFromHost(hostname: string): string | null {
 }
 
 /**
- * The address of a company's login page, or of its review screen.
+ * The address of a company's login page, or of its review or safe screen.
  * `base` is the address the app is being used from.
  */
-export function companyUrl(base: string, slug: string, page: "" | "review" = ""): string {
+export function companyUrl(base: string, slug: string, page: "" | "review" | "safe" = ""): string {
   const { hostname, port } = new URL(base);
   const root = base.replace(/\/+$/, "");
   const tail = page ? `/${page}` : "";

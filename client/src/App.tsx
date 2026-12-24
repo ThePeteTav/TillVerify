@@ -109,9 +109,11 @@ function Router() {
       <Switch>
         <Route path="/">{hostSlug ? <CompanyLogin slug={hostSlug} /> : <Landing />}</Route>
         {hostSlug && <Route path="/review">{() => <CompanyLogin slug={hostSlug} />}</Route>}
+        {hostSlug && <Route path="/safe">{() => <CompanyLogin slug={hostSlug} />}</Route>}
         {!hostSlug && <Route path="/contact" component={Inquiry} />}
         <Route path="/c/:slug">{(params) => <CompanyLogin slug={params.slug} />}</Route>
         <Route path="/c/:slug/review">{(params) => <CompanyLogin slug={params.slug} />}</Route>
+        <Route path="/c/:slug/safe">{(params) => <CompanyLogin slug={params.slug} />}</Route>
         <Route component={NotFound} />
       </Switch>
     );
@@ -127,8 +129,10 @@ function Router() {
       <Route path="/">{isOwner ? <Redirect to="/admin" /> : <Dashboard />}</Route>
       <Route path="/admin" component={AdminRoute} />
       {hostSlug && <Route path="/review">{() => <ReviewLink slug={hostSlug} />}</Route>}
+      {hostSlug && <Route path="/safe">{() => <ReviewLink slug={hostSlug} page="safe" />}</Route>}
       {!hostSlug && <Route path="/contact" component={Inquiry} />}
       <Route path="/c/:slug/review">{(params) => <ReviewLink slug={params.slug} />}</Route>
+      <Route path="/c/:slug/safe">{(params) => <ReviewLink slug={params.slug} page="safe" />}</Route>
       {/* Someone already signed in to this company goes straight home. The owner (or anyone
           signed in elsewhere) still sees the company's login page, so "Open login page" works. */}
       <Route path="/c/:slug">

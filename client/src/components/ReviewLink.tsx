@@ -4,11 +4,11 @@ import { useAuth } from "@/hooks/useAuth";
 import { apiRequest } from "@/lib/queryClient";
 import CompanyLogin from "@/pages/CompanyLogin";
 
-// Where the "Verify this deposit" link in a Teams/Slack message lands for someone already signed in
-// (someone signed out gets the company's login page at the same address first).
-export default function ReviewLink({ slug }: { slug: string }) {
+// Where the link in a Teams/Slack message ("Verify this deposit", "Count the safe") lands for someone
+// already signed in (someone signed out gets the company's login page at the same address first).
+export default function ReviewLink({ slug, page = "review" }: { slug: string; page?: "review" | "safe" }) {
   const { user } = useAuth();
-  const target = `/admin?review=${encodeURIComponent(slug)}`;
+  const target = `/admin?${page}=${encodeURIComponent(slug)}`;
   const inThisCompany = user?.company?.slug === slug;
   const other = inThisCompany ? undefined : user?.companies?.find((c) => c.slug === slug);
 
