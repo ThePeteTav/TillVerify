@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Copy, ShieldCheck, ShieldOff } from "lucide-react";
+import Passkeys from "@/components/Passkeys";
 
 type Stage = "idle" | "password" | "scan" | "codes" | "disable";
 
@@ -94,15 +95,17 @@ export default function TwoFactorSettings({ refreshOnSaved = false }: { refreshO
       )}
 
       {stage === "idle" && enabled && user?.role === "owner" && (
-        <p className="text-sm text-muted-foreground">You'll be asked for a code from your phone each time you sign in. The Owner keeps this on.</p>
+        <p className="text-sm text-muted-foreground">After your password you'll use a passkey or a code from your phone. The Owner keeps this on.</p>
       )}
 
       {stage === "idle" && enabled && user?.role !== "owner" && (
         <>
-          <p className="text-sm text-muted-foreground">You'll be asked for a code from your phone each time you sign in.</p>
+          <p className="text-sm text-muted-foreground">After your PIN or password you'll use a passkey or a code from your phone.</p>
           <Button type="button" variant="outline" onClick={() => setStage("disable")} data-testid="button-2fa-disable-start">Turn off</Button>
         </>
       )}
+
+      {stage === "idle" && enabled && <Passkeys />}
 
       {stage === "password" && (
         <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); if (current && !setup.isPending) setup.mutate(); }}>

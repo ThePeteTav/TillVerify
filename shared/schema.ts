@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm";
 import type { SafeSettings, SafeCounted } from "./safe";
-import {
+import { bigint,
   pgTable, text, varchar, serial, timestamp, decimal, integer, boolean, jsonb, index,
   unique, uniqueIndex, primaryKey,
 } from "drizzle-orm/pg-core";
@@ -89,6 +89,20 @@ export const inquiries = pgTable("inquiries", {
   emailed: boolean("emailed").notNull().default(false), // handed to the e-mail flow
   createdAt: timestamp("created_at").notNull().defaultNow(),
 });
+
+// Passkeys (Face ID, Windows Hello and so on) that can stand in for the authenticator code.
+export const passkeys = pgTable("passkeys", {
+  id: serial("id").primaryKey(),
+  employeeId: varchar("employee_id").notNull(),
+  credentialId: text("credential_id").notNull().unique(),
+  publicKey: text("public_key").notNull(),
+  algorithm: integer("algorithm").notNull(),
+  rpId: text("rp_id").notNull(), // the address it was made for
+  name: text("name").notNull(),
+  counter: bigint("counter", { mode: "number" }).notNull().default(0),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+  lastUsedAt: timestamp("last_used_at"),
+}, (t) => [index("passkeys_employee_idx").on(t.employeeId)]);
 
 // Each count of a store's safe. Kept as entered; only the reason can be added afterwards.
 export const safeCounts = pgTable("safe_counts", {
@@ -470,6 +484,7 @@ export const insertReconciliationSchema = createInsertSchema(reconciliations).om
 export type Company = typeof companies.$inferSelect;
 export type SavedInquiry = typeof inquiries.$inferSelect;
 export type SafeCount = typeof safeCounts.$inferSelect;
+export type Passkey = typeof passkeys.$inferSelect;
 export type Store = typeof stores.$inferSelect;
 export type StoreInput = z.infer<typeof storeSchema>;
 export type Employee = typeof employees.$inferSelect;

@@ -7,14 +7,17 @@ import { storage } from "./storage";
 import type { Employee } from "@shared/schema";
 import { credentialProblem, MAY_USE_PASSWORD, seesWholeCompany } from "@shared/roles";
 import { newEnrollment, checkCode, encryptSecret, decryptSecret, newRecoveryCodes, verifySecondStep } from "./twoFactor";
+import { checkRegistration, checkSignIn, newChallenge, rpIdFor } from "./passkeys";
 
 declare module "express-session" {
   interface SessionData {
     employeeId?: string;
     // The company a Company Admin is currently working in (they may be assigned to several).
     activeCompanyId?: number;
-    // Password was right, waiting for the authenticator code.
-    pending2fa?: { employeeId: string; expires: number; companyId: number | null };
+    // Password was right, waiting for the authenticator code or a passkey.
+    pending2fa?: { employeeId: string; expires: number; companyId: number | null; challenge?: string };
+    // A passkey being added.
+    passkeySetup?: { challenge: string; expires: number };
     // A new authenticator secret being set up (encrypted), not yet confirmed.
     pendingTotpSecret?: string;
   }
@@ -159,8 +162,15 @@ export function setupAuth(app: Express) {
       // Two-step login: the password was right, now they also need the code from their phone.
       if (employee.totpEnabled) {
         req.session.employeeId = undefined;
-        req.session.pending2fa = { employeeId: employee.id, expires: Date.now() + 5 * 60 * 1000, companyId };
-        return res.json({ twoFactorRequired: true });
+        // A passkey made for this address can be used instead of the code.
+        const rpId = rpIdFor(req.hostname);
+        const keys = (await storage.getPasskeys(employee.id)).filter((k) => k.rpId === rpId);
+        const challenge = keys.length ? newChallenge() : undefined;
+        req.session.pending2fa = { employeeId: employee.id, expires: Date.now() + 5 * 60 * 1000, companyId, challenge };
+        return res.json({
+          twoFactorRequired: true,
+          passkey: challenge ? { challenge, rpId, allow: keys.map((k) => k.credentialId) } : undefined,
+        });
       }
 
       // Signing in at a company's own page opens that company.
@@ -187,6 +197,33 @@ export function setupAuth(app: Express) {
       if (!(await verifySecondStep(employee, code))) {
         return res.status(401).json({ message: "Incorrect code" });
       }
+      await startSession(req, employee.id, pending.companyId);
+      res.json(await describeUser(employee, pending.companyId ?? undefined));
+    } catch (error: any) {
+      res.status(500).json({ message: error.message });
+    }
+  });
+
+  // Step two with a passkey (Face ID, Windows Hello...) in place of the code.
+  app.post("/api/auth/login/passkey", perIpLimiter, failedSecondStepLimiter, async (req, res) => {
+    try {
+      const pending = req.session.pending2fa;
+      if (!pending || pending.expires < Date.now()) {
+        req.session.pending2fa = undefined;
+        return res.status(401).json({ message: "That sign-in timed out. Please start again." });
+      }
+      const employee = await storage.getEmployee(pending.employeeId);
+      const challenge = pending.challenge;
+      pending.challenge = undefined; // one try per challenge, so a captured response can't be replayed
+      const rpId = rpIdFor(req.hostname);
+      const key = employee?.active && employee.totpEnabled
+        ? (await storage.getPasskeys(employee.id)).find((k) => k.rpId === rpId && k.credentialId === req.body?.id)
+        : undefined;
+      const counter = key && challenge ? checkSignIn(req.body, key, { challenge, rpId }) : null;
+      if (!employee || !key || counter === null) {
+        return res.status(401).json({ message: "That passkey didn't work. Use your code instead." });
+      }
+      await storage.markPasskeyUsed(key.id, counter);
       await startSession(req, employee.id, pending.companyId);
       res.json(await describeUser(employee, pending.companyId ?? undefined));
     } catch (error: any) {
@@ -265,6 +302,79 @@ export function setupAuth(app: Express) {
       }
       if (!(await verifySecondStep(employee, code))) return res.status(401).json({ message: "Incorrect code" });
       await storage.disableTwoFactor(employee.id);
+      res.json({ ok: true });
+    } catch (error: any) {
+      res.status(500).json({ message: error.message });
+    }
+  });
+
+  // --- Passkeys. They stand in for the code, so they need two-step login on. ---
+  app.get("/api/auth/passkeys", async (req: any, res) => {
+    try {
+      const employee = await loadAdminLevel(req, res);
+      if (!employee) return;
+      const rpId = rpIdFor(req.hostname);
+      res.json((await storage.getPasskeys(employee.id)).map((k) => ({
+        id: k.id, name: k.name, createdAt: k.createdAt, lastUsedAt: k.lastUsedAt, worksHere: k.rpId === rpId,
+      })));
+    } catch (error: any) {
+      res.status(500).json({ message: error.message });
+    }
+  });
+
+  app.post("/api/auth/passkeys/options", failedChangeLimiter, async (req: any, res) => {
+    try {
+      const employee = await loadAdminLevel(req, res);
+      if (!employee) return;
+      if (!employee.totpEnabled) return res.status(400).json({ message: "Turn on two-step login first." });
+      const current = req.body?.current;
+      if (typeof current !== "string" || !(await storage.verifyLogin(employee.companyId, employee.loginId, current))) {
+        return res.status(401).json({ message: "Your current PIN/password is incorrect." });
+      }
+      const keys = await storage.getPasskeys(employee.id);
+      if (keys.length >= 10) return res.status(400).json({ message: "Remove a passkey you no longer use first." });
+      const challenge = newChallenge();
+      const rpId = rpIdFor(req.hostname);
+      req.session.passkeySetup = { challenge, expires: Date.now() + 5 * 60 * 1000 };
+      // One person can have two accounts here, so the saved passkey says which it is.
+      const company = employee.companyId ? await storage.getCompany(employee.companyId) : undefined;
+      const label = `${employee.name} - ${company?.name ?? "TillVerify owner"}`;
+      res.json({
+        challenge,
+        rpId,
+        user: { id: Buffer.from(employee.id).toString("base64url"), name: label, displayName: label },
+        exclude: keys.filter((k) => k.rpId === rpId).map((k) => k.credentialId),
+      });
+    } catch (error: any) {
+      res.status(500).json({ message: error.message });
+    }
+  });
+
+  app.post("/api/auth/passkeys", failedChangeLimiter, async (req: any, res) => {
+    try {
+      const employee = await loadAdminLevel(req, res);
+      if (!employee) return;
+      const setup = req.session.passkeySetup;
+      req.session.passkeySetup = undefined;
+      if (!employee.totpEnabled || !setup || setup.expires < Date.now()) {
+        return res.status(400).json({ message: "Start adding the passkey again." });
+      }
+      const rpId = rpIdFor(req.hostname);
+      const passkey = checkRegistration(req.body, { challenge: setup.challenge, rpId });
+      if (!passkey) return res.status(400).json({ message: "That passkey couldn't be saved. Please try again." });
+      const name = String(req.body?.name ?? "").trim().slice(0, 60) || "Passkey";
+      await storage.addPasskey({ ...passkey, employeeId: employee.id, rpId, name });
+      res.status(201).json({ ok: true });
+    } catch (error: any) {
+      res.status(400).json({ message: "That passkey couldn't be saved. It may already be added." });
+    }
+  });
+
+  app.delete("/api/auth/passkeys/:id", async (req: any, res) => {
+    try {
+      const employee = await loadAdminLevel(req, res);
+      if (!employee) return;
+      await storage.deletePasskey(parseInt(req.params.id) || 0, employee.id);
       res.json({ ok: true });
     } catch (error: any) {
       res.status(500).json({ message: error.message });

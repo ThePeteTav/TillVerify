@@ -85,6 +85,13 @@
       "when": 1798073963084,
       "tag": "0011_safe_reminders",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1798075374268,
+      "tag": "0012_passkeys",
+      "breakpoints": true
     }
   ]
 }

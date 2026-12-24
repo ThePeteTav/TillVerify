@@ -18,6 +18,7 @@ import {
   type VendorCheckInput,
   inquiries, type SavedInquiry,
   safeCounts, type SafeCount,
+  passkeys, type Passkey,
 } from "@shared/schema";
 import type { SafeSettings } from "@shared/safe";
 import { seesWholeCompany } from "@shared/roles";
@@ -385,6 +386,7 @@ export class DatabaseStorage {
     const found = await db.transaction(async (tx) => {
       const [updated] = await tx.update(employees).set(patch).where(eq(employees.id, id)).returning();
       if (!updated) return false;
+      if (updates.resetTwoFactor) await tx.delete(passkeys).where(eq(passkeys.employeeId, id));
       if (updates.storeIds !== undefined) {
         await tx.delete(employeeStores).where(eq(employeeStores.employeeId, id));
         if (updates.storeIds.length) {
@@ -408,6 +410,7 @@ export class DatabaseStorage {
     await db.transaction(async (tx) => {
       await tx.delete(employeeStores).where(eq(employeeStores.employeeId, id));
       await tx.delete(employeeCompanies).where(eq(employeeCompanies.employeeId, id));
+      await tx.delete(passkeys).where(eq(passkeys.employeeId, id));
       await tx.delete(employees).where(eq(employees.id, id));
     });
   }
@@ -443,6 +446,7 @@ export class DatabaseStorage {
   }
 
   async disableTwoFactor(id: string): Promise<void> {
+    await db.delete(passkeys).where(eq(passkeys.employeeId, id));
     await db
       .update(employees)
       .set({ totpEnabled: false, totpSecret: null, totpLastStep: null, recoveryCodes: [], updatedAt: new Date() })
@@ -470,6 +474,7 @@ export class DatabaseStorage {
       .set({ totpEnabled: false, totpSecret: null, totpLastStep: null, recoveryCodes: [] })
       .where(and(isNull(employees.companyId), eq(employees.role, "admin"), eq(employees.totpEnabled, true)))
       .returning({ id: employees.id });
+    for (const row of rows) await db.delete(passkeys).where(eq(passkeys.employeeId, row.id));
     return rows.length;
   }
 
@@ -602,6 +607,24 @@ export class DatabaseStorage {
         verifyCount2: data.count2.toFixed(2),
       })
       .where(and(eq(reconciliations.id, id), eq(reconciliations.verificationStatus, "pending"), isNull(reconciliations.verifyCount2)));
+  }
+
+  // ---- Passkeys ----
+
+  async getPasskeys(employeeId: string): Promise<Passkey[]> {
+    return db.select().from(passkeys).where(eq(passkeys.employeeId, employeeId)).orderBy(passkeys.id);
+  }
+
+  async addPasskey(input: Omit<Passkey, "id" | "createdAt" | "lastUsedAt">): Promise<void> {
+    await db.insert(passkeys).values(input);
+  }
+
+  async markPasskeyUsed(id: number, counter: number): Promise<void> {
+    await db.update(passkeys).set({ counter, lastUsedAt: new Date() }).where(eq(passkeys.id, id));
+  }
+
+  async deletePasskey(id: number, employeeId: string): Promise<void> {
+    await db.delete(passkeys).where(and(eq(passkeys.id, id), eq(passkeys.employeeId, employeeId)));
   }
 
   // ---- The safe ----

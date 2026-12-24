@@ -1,4 +1,6 @@
 import { useState, useRef } from "react";
+import { ScanFace } from "lucide-react";
+import { signInWithPasskey, passkeysSupported, type SignInOptions } from "@/lib/passkey";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
@@ -24,6 +26,8 @@ export default function PinLogin({ companySlug }: { companySlug?: string }) {
   const [needsCode, setNeedsCode] = useState(false);
   const [code, setCode] = useState("");
   const codeRef = useRef<HTMLInputElement>(null);
+  // Offered when this account has a passkey for this address.
+  const [passkey, setPasskey] = useState<SignInOptions | null>(null);
 
   const readMessage = (error: Error) => {
     let message = error.message.replace(/^\d+:\s*/, "");
@@ -42,6 +46,10 @@ export default function PinLogin({ companySlug }: { companySlug?: string }) {
       if (user?.twoFactorRequired) {
         setNeedsCode(true);
         setTimeout(() => codeRef.current?.focus(), 0);
+        const offer: SignInOptions | null = user.passkey && passkeysSupported() ? user.passkey : null;
+        setPasskey(offer);
+        // Ask for it straight away. Some browsers want a tap first, which the button covers.
+        if (offer) passkeyMutation.mutate(offer);
         return;
       }
       queryClient.setQueryData(["/api/auth/user"], user);
@@ -74,6 +82,22 @@ export default function PinLogin({ companySlug }: { companySlug?: string }) {
     },
   });
 
+  const passkeyMutation = useMutation({
+    mutationFn: async (options: SignInOptions) => {
+      const signed = await signInWithPasskey(options);
+      if (!signed) return null; // cancelled, or the browser is waiting for a tap
+      return await (await apiRequest("POST", "/api/auth/login/passkey", signed)).json();
+    },
+    onSuccess: (user) => {
+      if (user) queryClient.setQueryData(["/api/auth/user"], user);
+    },
+    onError: (error: Error) => {
+      toast({ title: "Couldn't sign in", description: readMessage(error), variant: "destructive" });
+      setPasskey(null); // that challenge is used up
+      codeRef.current?.focus();
+    },
+  });
+
   const canSubmit = loginId.length > 0 && secret.length >= 4 && !loginMutation.isPending;
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -82,6 +106,7 @@ export default function PinLogin({ companySlug }: { companySlug?: string }) {
   };
 
   const backToPassword = () => {
+    setPasskey(null);
     setNeedsCode(false);
     setCode("");
     setSecret("");
@@ -107,6 +132,16 @@ export default function PinLogin({ companySlug }: { companySlug?: string }) {
             }}
             className="space-y-4"
           >
+            {passkey && (
+              <>
+                <Button type="button" size="lg" className="w-full" disabled={passkeyMutation.isPending}
+                  onClick={() => passkeyMutation.mutate(passkey)} data-testid="button-login-passkey">
+                  <ScanFace className="h-5 w-5 mr-2" />
+                  Use Face ID or passkey
+                </Button>
+                <p className="text-xs text-muted-foreground text-center">or use your code instead</p>
+              </>
+            )}
             <div className="space-y-2">
               <Label htmlFor="login-code">Code from your authenticator app</Label>
               <Input
