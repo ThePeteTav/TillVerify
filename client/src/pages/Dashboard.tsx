@@ -50,6 +50,12 @@ interface StoreRow {
 
 const money = (n: number) => `$${n.toFixed(2)}`;
 
+const NO_CHECKS: CheckData = {
+  check1Date: "", check1Number: "", check1Name: "", check1Amount: 0,
+  check2Date: "", check2Number: "", check2Name: "", check2Amount: 0,
+  check3Date: "", check3Number: "", check3Name: "", check3Amount: 0,
+};
+
 function readableError(error: Error): string {
   const text = error.message.replace(/^\d+:\s*/, "");
   try {
@@ -68,7 +74,7 @@ export default function Dashboard() {
   const [salesData, setSalesData] = useState<SalesData | null>(null);
   const [denominationCounts, setDenominationCounts] = useState<DenominationCounts | null>(null);
   const [cashCount, setCashCount] = useState(0);
-  const [checkData, setCheckData] = useState<CheckData | null>(null);
+  const [checkData, setCheckData] = useState<CheckData>(NO_CHECKS);
   const [totalChecks, setTotalChecks] = useState(0);
   const [vendorChecks, setVendorChecks] = useState<VendorCheck[]>([]);
   const [storeId, setStoreId] = useState<number | null>(null);
@@ -98,7 +104,7 @@ export default function Dashboard() {
 
   const submitMutation = useMutation({
     mutationFn: async () => {
-      if (!salesData || !denominationCounts || !checkData || !store) throw new Error("Missing information");
+      if (!salesData || !denominationCounts || !store) throw new Error("Missing information");
       let id = reconciliationId;
       if (!id) {
         const res = await apiRequest('POST', '/api/reconciliations', {
@@ -159,14 +165,18 @@ export default function Dashboard() {
   const handleBackToSales = () => {
     setDenominationCounts(null);
     setCashCount(0);
-    setCheckData(null);
+    setCheckData(NO_CHECKS);
     setTotalChecks(0);
     setVendorChecks([]);
     setCurrentStep('sales');
   };
 
   const handleReview = () => {
-    if (!denominationCounts || !salesData || !checkData) return;
+    if (!salesData) return;
+    if (!denominationCounts) {
+      toast({ title: "Almost there", description: "Count the cash in the drawer first.", variant: "destructive" });
+      return;
+    }
 
     const problem = checkProblems(checkData) || vendorCheckProblems(vendorChecks);
     if (problem) {
@@ -187,7 +197,7 @@ export default function Dashboard() {
     setSalesData(null);
     setDenominationCounts(null);
     setCashCount(0);
-    setCheckData(null);
+    setCheckData(NO_CHECKS);
     setTotalChecks(0);
     setVendorChecks([]);
     setReconciliationId(null);
@@ -219,7 +229,7 @@ export default function Dashboard() {
     <div className="min-h-screen bg-background">
       {/* Header */}
       <header className="border-b bg-card">
-        <div className="container mx-auto px-4 py-4 flex items-center justify-between">
+        <div className="container mx-auto px-4 py-4 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-4">
             {company?.logo ? (
               <img src={company.logo} alt={company.name} className="h-10 max-w-[160px] object-contain" />
@@ -227,17 +237,17 @@ export default function Dashboard() {
               <Calculator className="h-8 w-8 text-primary" />
             )}
             <div>
-              <h1 className="text-2xl font-bold">Cash Reconciliation</h1>
+              <h1 className="text-xl sm:text-2xl font-bold">Cash Reconciliation</h1>
               <p className="text-sm text-muted-foreground">{getStepTitle()}</p>
             </div>
           </div>
 
-          <div className="flex items-center gap-4">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
             <div className="flex items-center gap-3">
               <Avatar>
                 <AvatarFallback>{userInitials}</AvatarFallback>
               </Avatar>
-              <div className="text-right">
+              <div className="sm:text-right">
                 <p className="text-sm font-medium">{user?.name || 'Employee'}</p>
                 <p className="text-xs text-muted-foreground">
                   {company?.name}{store ? ` · ${store.name}` : ''}
@@ -245,7 +255,7 @@ export default function Dashboard() {
               </div>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               {isElevated ? (
                 <Link href="/admin">
                   <Button variant="outline" data-testid="button-admin-panel">
@@ -268,7 +278,7 @@ export default function Dashboard() {
       {/* Progress Steps */}
       <div className="border-b bg-muted/20">
         <div className="container mx-auto px-4 py-4">
-          <div className="flex items-center justify-center space-x-8">
+          <div className="flex items-center justify-center gap-2 sm:gap-8">
             {[
               { n: 1, label: 'Sales Data', step: 'sales' as Step },
               { n: 2, label: 'Cash Count', step: 'counting' as Step },
@@ -278,15 +288,15 @@ export default function Dashboard() {
               const done = order.indexOf(currentStep) > i;
               const active = currentStep === step;
               return (
-                <div key={step} className="flex items-center gap-8">
-                  {i > 0 && <div className={`h-0.5 w-16 ${done || active ? 'bg-chart-2' : 'bg-muted'}`} />}
+                <div key={step} className="flex items-center gap-2 sm:gap-8">
+                  {i > 0 && <div className={`h-0.5 w-3 sm:w-16 ${done || active ? 'bg-chart-2' : 'bg-muted'}`} />}
                   <div className={`flex items-center gap-2 ${active ? 'text-primary' : done ? 'text-chart-2' : 'text-muted-foreground'}`}>
                     <div className={`w-8 h-8 rounded-full flex items-center justify-center ${
                       active ? 'bg-primary text-primary-foreground' : done ? 'bg-chart-2 text-white' : 'bg-muted'
                     }`}>
                       {n}
                     </div>
-                    <span className="font-medium">{label}</span>
+                    <span className="text-sm sm:text-base font-medium whitespace-nowrap">{label}</span>
                   </div>
                 </div>
               );
@@ -419,7 +429,7 @@ export default function Dashboard() {
           </div>
         )}
 
-        {currentStep === 'results' && salesData && checkData && reconciliationId && (
+        {currentStep === 'results' && salesData && reconciliationId && (
           <div className="max-w-4xl mx-auto space-y-6">
             <ReconciliationResults
               cashForDeposit={cashForDeposit}

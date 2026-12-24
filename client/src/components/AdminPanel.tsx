@@ -224,7 +224,8 @@ function CompanyWorkspace({ company, backToList, startTab }: { company: Company;
       </div>
 
       <Tabs value={tab} onValueChange={setTab}>
-        <TabsList>
+        {/* On a phone the tabs wrap onto more rows instead of running off the screen. */}
+        <TabsList className="h-auto flex-wrap justify-start">
           <TabsTrigger value="review" data-testid="tab-review">
             Morning Review
             {pending.length > 0 && <Badge className="ml-2" variant="destructive">{pending.length}</Badge>}
