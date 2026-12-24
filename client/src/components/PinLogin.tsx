@@ -9,18 +9,29 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 
-const MAX_PIN_LENGTH = 5;
 const MAX_PASSWORD_LENGTH = 72;
 
+// Set on a phone or tablet where someone last signed in with a password, so it opens the letter keyboard.
+const LETTERS_KEY = "tillverify-letter-keyboard";
+const usedLetters = () => {
+  try {
+    return localStorage.getItem(LETTERS_KEY) === "1";
+  } catch {
+    return false;
+  }
+};
+
 // Plain form fields so the keyboard, number pad, and phone keypads all work.
-// Employees use a PIN. Admins can switch to a password (the owner's main-page login
-// starts in password mode, and also accepts a PIN).
+// One box takes a PIN or a password. Which keyboard a touch screen shows is the only difference.
 export default function PinLogin({ companySlug }: { companySlug?: string }) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const [loginId, setLoginId] = useState("");
   const [secret, setSecret] = useState("");
-  const [passwordMode, setPasswordMode] = useState(!companySlug);
+  // Staff pages start on the number pad; the owner's main page starts on letters.
+  const [letters, setLetters] = useState(() => !companySlug || usedLetters());
+  // A computer keyboard types anything, so the keyboard switch is only for touch screens.
+  const [touch] = useState(() => window.matchMedia?.("(pointer: coarse)").matches ?? false);
   const secretRef = useRef<HTMLInputElement>(null);
   // After the PIN/password: admins with two-step login on also enter a code from their phone.
   const [needsCode, setNeedsCode] = useState(false);
@@ -43,6 +54,10 @@ export default function PinLogin({ companySlug }: { companySlug?: string }) {
       return await res.json();
     },
     onSuccess: (user) => {
+      try {
+        if (/\D/.test(secret)) localStorage.setItem(LETTERS_KEY, "1");
+        else localStorage.removeItem(LETTERS_KEY);
+      } catch {}
       if (user?.twoFactorRequired) {
         setNeedsCode(true);
         setTimeout(() => codeRef.current?.focus(), 0);
@@ -112,10 +127,11 @@ export default function PinLogin({ companySlug }: { companySlug?: string }) {
     setSecret("");
   };
 
-  const switchMode = () => {
-    setPasswordMode(!passwordMode);
-    setSecret("");
-    setTimeout(() => secretRef.current?.focus(), 0);
+  const switchKeyboard = () => {
+    setLetters(!letters);
+    // A phone only changes keyboards when the box is focused afresh.
+    secretRef.current?.blur();
+    setTimeout(() => secretRef.current?.focus(), 50);
   };
 
   return (
@@ -189,31 +205,32 @@ export default function PinLogin({ companySlug }: { companySlug?: string }) {
             />
           </div>
           <div className="space-y-2">
-            <Label htmlFor="login-pin">{companySlug ? (passwordMode ? "Password" : "PIN") : "PIN or password"}</Label>
+            <Label htmlFor="login-pin">PIN or password</Label>
             <Input
               id="login-pin"
               ref={secretRef}
               type="password"
-              autoComplete={passwordMode ? "current-password" : "off"}
-              inputMode={passwordMode ? "text" : "numeric"}
-              maxLength={passwordMode ? MAX_PASSWORD_LENGTH : MAX_PIN_LENGTH}
-              className={passwordMode ? "h-12 text-lg" : "h-12 text-lg text-center tracking-widest"}
+              autoComplete={letters ? "current-password" : "off"}
+              inputMode={letters ? "text" : "numeric"}
+              autoCapitalize="none"
+              maxLength={MAX_PASSWORD_LENGTH}
+              className="h-12 text-lg text-center"
               value={secret}
-              onChange={(e) => setSecret(passwordMode ? e.target.value : e.target.value.replace(/\D/g, ""))}
+              onChange={(e) => setSecret(e.target.value)}
               data-testid="input-login-pin"
             />
           </div>
           <Button type="submit" size="lg" className="w-full" disabled={!canSubmit} data-testid="button-login">
             {loginMutation.isPending ? "Signing in..." : "Sign In"}
           </Button>
-          {companySlug && (
+          {touch && (
             <button
               type="button"
-              onClick={switchMode}
+              onClick={switchKeyboard}
               className="block mx-auto text-sm text-muted-foreground hover:text-primary hover:underline"
-              data-testid="button-switch-login-mode"
+              data-testid="button-switch-keyboard"
             >
-              {passwordMode ? "Use my PIN instead" : "Admin? Use a password instead"}
+              {letters ? "Show the number pad" : "Show the letter keyboard"}
             </button>
           )}
         </form>
